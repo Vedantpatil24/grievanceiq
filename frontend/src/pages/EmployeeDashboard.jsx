@@ -6,11 +6,12 @@ import {
   TrendingUp, Briefcase, FileBadge, Lock, LogOut, AlertCircle, Upload, Eye, Globe
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { getAuthToken, getAuthUser, clearAuth } from '../utils/authStorage';
 
 const API = axios.create({ baseURL: '' });
 
 const getAuthHeaders = () => {
-  const token = localStorage.getItem('grievanceiq_token');
+  const token = getAuthToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
@@ -58,10 +59,33 @@ export default function EmployeeDashboard() {
   const [actionMsg, setActionMsg] = useState(null);
   const [evidenceAnalysis, setEvidenceAnalysis] = useState(null);
   const [evidenceAnalysisLoading, setEvidenceAnalysisLoading] = useState(false);
+  const [switchLog, setSwitchLog] = useState(null);
+  const [switchLoading, setSwitchLoading] = useState(false);
+
+  const handleQuerySwitch = async () => {
+    if (!selectedComplaint) return;
+    setSwitchLoading(true);
+    try {
+      const res = await API.post(`/api/complaints/${selectedComplaint.token}/simulate-switch-reconciliation`, {}, { headers: getAuthHeaders() });
+      if (res.data?.reconciliation) {
+        const s = res.data.reconciliation;
+        setSwitchLog(s);
+        setResolutionForm(prev => ({
+          ...prev,
+          transaction_reference: s.reversal_reference || s.rrn,
+          resolution_details: prev.resolution_details || `NPCI Switch Reconciliation Complete (${s.response_code}: ${s.response_description}). RRN: ${s.rrn}. Remitter CBS: ${s.remitter_cbs_status}, Beneficiary: ${s.beneficiary_cbs_status}. ${s.reversal_initiated ? `Automated Reversal Queued: ${s.reversal_reference} (${s.statutory_tat})` : ''}`
+        }));
+      }
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Switch reconciliation failed.');
+    } finally {
+      setSwitchLoading(false);
+    }
+  };
 
   useEffect(() => {
-    const stored = localStorage.getItem('grievanceiq_user');
-    if (stored) setUser(JSON.parse(stored));
+    const userObj = getAuthUser();
+    if (userObj && Object.keys(userObj).length > 0) setUser(userObj);
   }, []);
 
   const fetchData = useCallback(async () => {
@@ -221,8 +245,7 @@ export default function EmployeeDashboard() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('grievanceiq_token');
-    localStorage.removeItem('grievanceiq_user');
+    clearAuth();
     window.location.href = '/login';
   };
 
@@ -247,7 +270,7 @@ export default function EmployeeDashboard() {
                 {t('officer_title')}
               </div>
               <div style={{ color: '#94a3b8', fontSize: '0.75rem' }}>
-                {user?.full_name || t('officer_badge')} · {tDept(stats?.department) || stats?.department || 'Department'} · {user?.role?.toUpperCase() || 'STAFF'}
+                {user?.company_name ? `🏛️ ${user.company_name} · ` : ''}{user?.full_name || t('officer_badge')} · {tDept(stats?.department) || stats?.department || 'Department'} · {user?.role?.toUpperCase() || 'STAFF'}
               </div>
             </div>
           </div>
@@ -684,9 +707,57 @@ export default function EmployeeDashboard() {
                       </div>
                     ) : (
                       <div>
-                        <div style={{ fontWeight: '700', fontSize: '0.85rem', color: '#0f172a', marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <CheckCircle2 size={16} color="#1e40af" /> {t('officer_tab_resolve')}
+                        <div style={{ marginBottom: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <div style={{ fontWeight: '700', fontSize: '0.85rem', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <CheckCircle2 size={16} color="#1e40af" /> {t('officer_tab_resolve')}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleQuerySwitch}
+                            disabled={switchLoading}
+                            style={{
+                              padding: '5px 12px',
+                              background: '#0284c7',
+                              color: '#fff',
+                              border: 'none',
+                              borderRadius: '6px',
+                              fontSize: '0.78rem',
+                              fontWeight: '600',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px'
+                            }}
+                          >
+                            <RefreshCw size={13} className={switchLoading ? 'animate-spin' : ''} />
+                            {switchLoading ? 'Querying Switch...' : '🔄 Reconcile Switch (NPCI / CBS)'}
+                          </button>
                         </div>
+
+                        {switchLog && (
+                          <div style={{
+                            background: '#0f172a',
+                            color: '#38bdf8',
+                            padding: '12px 14px',
+                            borderRadius: '8px',
+                            marginBottom: '14px',
+                            fontFamily: 'monospace',
+                            fontSize: '0.75rem',
+                            border: '1px solid #334155'
+                          }}>
+                            <div style={{ color: '#4ade80', fontWeight: 'bold', marginBottom: '4px' }}>
+                              ✓ NPCI SWITCH CLEARING LOG ({switchLog.response_code})
+                            </div>
+                            <div>RRN: {switchLog.rrn} | Protocol: {switchLog.protocol}</div>
+                            <div>Status: {switchLog.response_description}</div>
+                            <div>Remitter CBS: {switchLog.remitter_cbs_status} | Beneficiary: {switchLog.beneficiary_cbs_status}</div>
+                            {switchLog.reversal_reference && (
+                              <div style={{ color: '#facc15', marginTop: '4px' }}>
+                                ⚡ Auto-Reversal Queued: {switchLog.reversal_reference} ({switchLog.statutory_tat})
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         <div style={{ marginBottom: '12px' }}>
                           <label style={{ display: 'block', fontWeight: '600', fontSize: '0.82rem', color: '#374151', marginBottom: '4px' }}>{t('officer_res_type')}</label>

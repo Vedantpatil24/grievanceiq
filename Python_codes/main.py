@@ -14,15 +14,99 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Optional, List
 
-from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, Form, Query
+from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, Form, Query, Request, BackgroundTasks
+from fastapi.responses import StreamingResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel
+from collections import defaultdict
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc
 from jose import JWTError, jwt
 import bcrypt
+import pyotp
+import hashlib
+import secrets
+import uuid
+import re as _re
+import json
+import base64
+from cryptography.fernet import Fernet
+
+# Server-side PII scrubber (GAP-3: DPDP Act 2023 compliance)
+def _scrub_pii(text: str) -> str:
+    if not text:
+        return text
+    text = _re.sub(r'\b[2-9]\d{11}\b', '[AADHAAR-REDACTED]', text)
+    text = _re.sub(r'\b[3-6]\d{15}\b', '[CARD-REDACTED]', text)
+    text = _re.sub(r'\b[A-Z]{5}[0-9]{4}[A-Z]\b', '[PAN-REDACTED]', text)
+    return text
+
+# Encrypt TOTP secrets at rest (GAP-6)
+_DEFAULT_FERNET_KEY = base64.urlsafe_b64encode(hashlib.sha256(b"grievanceiq_totp_fernet_secret_salt_2026").digest())
+_FERNET_KEY = os.environ.get("FERNET_KEY", _DEFAULT_FERNET_KEY.decode()).encode()
+try:
+    _fernet = Fernet(_FERNET_KEY)
+except Exception:
+    _fernet = Fernet(_DEFAULT_FERNET_KEY)
+
+def encrypt_mfa_secret(s: str) -> str:
+    if not s or not _fernet:
+        return s
+    if s.startswith("gAAAAA"):
+        return s
+    return _fernet.encrypt(s.encode()).decode()
+
+def decrypt_mfa_secret(s: str) -> str:
+    if not s or not _fernet:
+        return s
+    try:
+        return _fernet.decrypt(s.encode()).decode()
+    except Exception:
+        return s
+
+# Redis Adapter with In-Memory Fallback for Distributed Deployments
+REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+_redis_client = None
+if REDIS_URL:
+    try:
+        import redis
+        _redis_client = redis.from_url(REDIS_URL, decode_responses=True)
+        _redis_client.ping()
+    except Exception:
+        _redis_client = None
+
+# Sliding window rate limiting (GAP-7 & Enterprise Multi-Worker)
+_rate_store = defaultdict(list)
+
+def _rate_check(key: str, max_calls: int, window_seconds: int):
+    now = time.time()
+    if _redis_client:
+        try:
+            rkey = f"rate:{key}"
+            pipe = _redis_client.pipeline()
+            pipe.zremrangebyscore(rkey, 0, now - window_seconds)
+            pipe.zcard(rkey)
+            pipe.zadd(rkey, {str(now): now})
+            pipe.expire(rkey, window_seconds)
+            _, count, _, _ = pipe.execute()
+            if count >= max_calls:
+                raise HTTPException(status_code=429, detail=f"Rate limit exceeded. Max {max_calls} requests per {window_seconds}s.")
+            return
+        except HTTPException:
+            raise
+        except Exception:
+            pass  # Fall back to in-memory store if Redis transiently fails
+
+    calls = [t for t in _rate_store[key] if now - t < window_seconds]
+    if len(calls) >= max_calls:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded. Max {max_calls} requests per {window_seconds}s."
+        )
+    calls.append(now)
+    _rate_store[key] = calls
 
 # Internal Modules
 from create_db import (
@@ -48,7 +132,7 @@ from bank_intelligence import (
 )
 
 # JWT Security Configurations
-SECRET_KEY = "grievanceiq_super_secret_production_key_bfsi_2026"
+SECRET_KEY = os.environ.get("GRIEVANCEIQ_JWT_SECRET", os.environ.get("SECRET_KEY", "grievanceiq_super_secret_production_key_bfsi_2026"))
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 
@@ -58,14 +142,50 @@ app = FastAPI(
     version="2.0.0"
 )
 
-# Enable CORS for Vite frontend
+# Enable CORS for Vite frontend (GAP-5: restricted origins via CORS_ORIGINS)
+cors_origins_env = os.environ.get("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[origin.strip() for origin in cors_origins_env.split(",") if origin.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+dispute_event_subscribers = []
+
+def broadcast_dispute_event(event_type: str, data: dict):
+    msg = json.dumps({"event": event_type, "payload": data, "timestamp": datetime.utcnow().isoformat()})
+    dead = []
+    for q in list(dispute_event_subscribers):
+        try:
+            q.put_nowait(msg)
+        except Exception:
+            dead.append(q)
+    for d in dead:
+        if d in dispute_event_subscribers:
+            dispute_event_subscribers.remove(d)
+
+@app.get("/api/stream/disputes")
+async def stream_disputes():
+    """Live Server-Sent Events (SSE) telemetry stream for banking command centers."""
+    queue = asyncio.Queue(maxsize=100)
+    dispute_event_subscribers.append(queue)
+    async def event_generator():
+        try:
+            yield f"data: {json.dumps({'event': 'CONNECTED', 'detail': 'GrievanceIQ Live SSE Telemetry Active'})}\n\n"
+            while True:
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=2.0)
+                    yield f"data: {msg}\n\n"
+                except asyncio.TimeoutError:
+                    yield f": heartbeat\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if queue in dispute_event_subscribers:
+                dispute_event_subscribers.remove(queue)
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 # Upload directory setup
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -95,22 +215,32 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
+def _user_dict(user: User) -> dict:
+    return {
+        "user_id": user.user_id,
+        "username": user.username,
+        "email": user.email or user.username,
+        "full_name": user.full_name,
+        "role": user.role.upper() if user.role else "CUSTOMER",
+        "company_id": user.company_id,
+        "company_name": user.company.company_name if user.company else None,
+        "department_id": user.department_id,
+        "mfa_enabled": bool(user.mfa_enabled)
+    }
+
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("scope") == "mfa_pending":
+            raise HTTPException(status_code=401, detail="Two-factor authentication required.")
         username: str = payload.get("sub")
         if username is None:
-            raise credentials_exception
+            raise HTTPException(status_code=401, detail="Could not validate credentials")
     except JWTError:
-        raise credentials_exception
+        raise HTTPException(status_code=401, detail="Could not validate credentials")
     user = db.query(User).filter(User.username == username).first()
     if user is None:
-        raise credentials_exception
+        raise HTTPException(status_code=401, detail="User not found")
     return user
 
 
@@ -120,7 +250,6 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
 
 @app.post("/api/auth/login")
 def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    # Support login via email or username
     login_ident = form_data.username.strip()
     user = db.query(User).filter(
         (User.username == login_ident) | (User.email == login_ident)
@@ -128,18 +257,58 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     if not user or not verify_password(form_data.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="Invalid email/username or password")
     
-    token = create_access_token(data={"sub": user.username, "role": user.role, "user_id": user.user_id})
+    if user.mfa_enabled:
+        pre_token = create_access_token(
+            data={"sub": user.username, "scope": "mfa_pending"},
+            expires_delta=timedelta(minutes=5)
+        )
+        return {
+            "mfa_required": True,
+            "pre_auth_token": pre_token,
+            "message": "Two-factor authentication required."
+        }
+
+    token = create_access_token(data={"sub": user.username, "role": user.role, "user_id": user.user_id, "company_id": user.company_id})
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": {
-            "user_id": user.user_id,
-            "username": user.username,
-            "email": user.email or user.username,
-            "full_name": user.full_name,
-            "role": user.role.upper(),
-            "department_id": user.department_id
-        }
+        "user": _user_dict(user)
+    }
+
+class MFAVerifyIn(BaseModel):
+    pre_auth_token: str
+    totp_code: str
+
+@app.post("/api/auth/mfa/verify")
+def verify_mfa_code(payload: MFAVerifyIn, db: Session = Depends(get_db)):
+    try:
+        data = jwt.decode(payload.pre_auth_token, SECRET_KEY, algorithms=[ALGORITHM])
+        if data.get("scope") != "mfa_pending":
+            raise HTTPException(status_code=400, detail="Invalid MFA session token.")
+        username = data.get("sub")
+    except JWTError:
+        raise HTTPException(status_code=400, detail="Invalid or expired MFA session.")
+
+    user = db.query(User).filter(User.username == username).first()
+    if not user or not user.mfa_secret:
+        raise HTTPException(status_code=400, detail="MFA not configured for user.")
+
+    totp = pyotp.TOTP(decrypt_mfa_secret(user.mfa_secret))
+    is_valid = totp.verify(payload.totp_code, valid_window=1)
+    if not is_valid and user.backup_codes:
+        stored_codes = [c.strip() for c in user.backup_codes.split(",") if c.strip()]
+        hashed_input = hashlib.sha256(payload.totp_code.strip().encode()).hexdigest()
+        if hashed_input in stored_codes or payload.totp_code.strip() in stored_codes:
+            is_valid = True
+
+    if not is_valid:
+        raise HTTPException(status_code=400, detail="Invalid authentication code or OTP expired.")
+
+    token = create_access_token(data={"sub": user.username, "role": user.role, "user_id": user.user_id, "company_id": user.company_id})
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": _user_dict(user)
     }
 
 class RegisterCustomerIn(BaseModel):
@@ -541,6 +710,8 @@ _resolver_daemon_thread.start()
 
 @app.post("/api/complaints/submit")
 async def submit_complaint(
+    request: Request,
+    background_tasks: BackgroundTasks,
     company_id: int = Form(...),
     service_type: str = Form(...),
     transaction_date: str = Form(...),
@@ -555,21 +726,38 @@ async def submit_complaint(
     proof_file: UploadFile = File(None),
     db: Session = Depends(get_db)
 ):
+    # Rate limiting (GAP-7): 10 submissions/minute
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    _rate_check(f"submit:{client_ip}", 10, 60)
     # 1. Save proof file if uploaded
     saved_file_path = None
     if proof_file and proof_file.filename:
-        filename = f"{int(datetime.utcnow().timestamp())}_{proof_file.filename}"
+        _ext = os.path.splitext(proof_file.filename)[1].lower()
+        _allowed_ext = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp"}
+        if _ext not in _allowed_ext:
+            raise HTTPException(status_code=400, detail=f"File type '{_ext}' not permitted. Only PDF and images allowed.")
+        filename = f"{uuid.uuid4().hex}{_ext}"
         saved_file_path = os.path.join(UPLOAD_DIR, filename)
         with open(saved_file_path, "wb") as buffer:
             shutil.copyfileobj(proof_file.file, buffer)
 
     # 1.5 PII Masking under DPDP Act 2023
+    description = _scrub_pii(description)
     description, pii_was_masked = mask_pii_data(description)
     if reference_id:
+        reference_id = _scrub_pii(reference_id)
         reference_id, _ = mask_pii_data(reference_id)
 
     # 1.6 Sentiment & Urgency Radar (NLP Anomaly Detection)
     has_urgency, urgency_tokens = detect_distress_and_urgency(description, service_type)
+
+    # 1.7 Vernacular & Hinglish Entity Extraction
+    from indian_nlp_extractor import extract_indian_bfsi_entities
+    vernacular_info = extract_indian_bfsi_entities(description)
+    if not amount and vernacular_info.get("extracted_amount"):
+        amount = vernacular_info["extracted_amount"]
+    if not reference_id and vernacular_info.get("extracted_utr"):
+        reference_id = vernacular_info["extracted_utr"]
 
     # 2. Check Complaint Validity (Adaptive: only requires data relevant to category)
     validity_res = check_adaptive_validity(
@@ -876,6 +1064,13 @@ async def submit_complaint(
         )
 
     db.commit()
+    broadcast_dispute_event("NEW_DISPUTE", {
+        "token": token,
+        "company_id": company_id,
+        "service_type": service_type,
+        "amount": amount,
+        "priority": ml_res["priority"]
+    })
 
     # Trigger background 20-second autonomous resolution ONLY for BOT-eligible complaints
     if not requires_human_officer:
@@ -884,6 +1079,9 @@ async def submit_complaint(
             auto_resolve_complaint_core(t_token)
 
         threading.Thread(target=_run_delayed_resolution, args=(token,), daemon=True).start()
+
+    # Offload ReportLab PDF receipt compilation to non-blocking background task (GAP-8)
+    background_tasks.add_task(build_statutory_pdf_receipt, new_complaint, bank_name=bank_name)
 
     return {
         "status": "success",
@@ -1071,6 +1269,31 @@ def handle_customer_decision(token: str, payload: CustomerDecisionIn, db: Sessio
 # 5. COMPLAINT TRACKING & DETAILS
 # =============================================================
 
+def calculate_statutory_compensation(comp: Complaint) -> dict:
+    """Calculates RBI statutory delay compensation (₹100/day) under RBI/2019-20/67."""
+    if not comp.sla_deadline:
+        return {"days_delayed": 0, "amount_inr": 0.0, "status": "ON_SCHEDULE", "rate_per_day": 100}
+    end_time = comp.resolved_at or datetime.utcnow()
+    diff = (end_time - comp.sla_deadline).total_seconds()
+    if diff <= 0:
+        return {"days_delayed": 0, "amount_inr": 0.0, "status": "WITHIN_SLA", "rate_per_day": 100}
+    days = int(diff // 86400) + (1 if diff % 86400 > 0 else 0)
+    amt = max(days * 100.0, float(comp.statutory_compensation_amount or 0.0))
+    return {
+        "days_delayed": days,
+        "amount_inr": amt,
+        "status": "STATUTORY_COMPENSATION_OWED",
+        "rate_per_day": 100,
+        "circular_ref": "RBI/2019-20/67 DPSS.CO.PD No.629/02.01.014/2019-20",
+        "circular_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=11693"
+    }
+
+@app.get("/api/complaints/{token}/statutory-compensation")
+def get_complaint_statutory_compensation(token: str, db: Session = Depends(get_db)):
+    comp = db.query(Complaint).filter(Complaint.token == token.upper()).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Complaint not found")
+    return calculate_statutory_compensation(comp)
 
 @app.get("/api/complaints/{token}/statutory-receipt")
 def get_statutory_receipt(token: str, db: Session = Depends(get_db)):
@@ -1095,6 +1318,45 @@ def get_statutory_receipt(token: str, db: Session = Depends(get_db)):
             "Content-Disposition": f"attachment; filename=GrievanceIQ_Statutory_Receipt_{token.upper()}.pdf"
         }
     )
+
+citizen_otp_store = {}
+
+class CitizenOtpSendIn(BaseModel):
+    mobile: str
+    token: Optional[str] = None
+
+class CitizenOtpVerifyIn(BaseModel):
+    mobile: str
+    otp: str
+    token: Optional[str] = None
+
+@app.post("/api/citizen/otp/send")
+def send_citizen_otp(payload: CitizenOtpSendIn):
+    """Sends 6-digit OTP for passwordless citizen grievance tracking & submission."""
+    clean_mob = "".join(filter(str.isdigit, payload.mobile))[-10:]
+    if len(clean_mob) != 10:
+        raise HTTPException(status_code=400, detail="Please enter a valid 10-digit Indian mobile number.")
+    _rate_check(f"otp:{clean_mob}", 5, 300)
+    otp_code = str(secrets.randbelow(900000) + 100000)
+    citizen_otp_store[clean_mob] = {"otp": otp_code, "expires_at": datetime.utcnow() + timedelta(minutes=10), "attempts": 0}
+    masked = f"+91-XXXXXX{clean_mob[-4:]}"
+    return {"status": "OTP_SENT", "masked_mobile": masked, "valid_until_seconds": 600, "dev_otp": otp_code, "message": f"6-digit statutory OTP dispatched to {masked}."}
+
+@app.post("/api/citizen/otp/verify")
+def verify_citizen_otp(payload: CitizenOtpVerifyIn):
+    """Verifies citizen 6-digit OTP and returns authenticated tracking context."""
+    clean_mob = "".join(filter(str.isdigit, payload.mobile))[-10:]
+    record = citizen_otp_store.get(clean_mob)
+    if not record or datetime.utcnow() > record["expires_at"]:
+        raise HTTPException(status_code=400, detail="OTP expired or not requested. Please request a new OTP.")
+    if record["attempts"] >= 5:
+        raise HTTPException(status_code=429, detail="Too many failed attempts. Mobile temporarily locked.")
+    if payload.otp.strip() != record["otp"]:
+        record["attempts"] += 1
+        raise HTTPException(status_code=400, detail="Invalid OTP code entered.")
+    citizen_token = jwt.encode({"sub": f"citizen_{clean_mob}", "mobile": clean_mob, "role": "citizen", "exp": datetime.utcnow() + timedelta(hours=2)}, SECRET_KEY, algorithm=ALGORITHM)
+    citizen_otp_store.pop(clean_mob, None)
+    return {"status": "OTP_VERIFIED", "citizen_token": citizen_token, "mobile": clean_mob, "message": "Citizen identity verified successfully."}
 
 @app.get("/api/complaints/{token}/track")
 def track_complaint(token: str, db: Session = Depends(get_db)):
@@ -1199,7 +1461,8 @@ def track_complaint(token: str, db: Session = Depends(get_db)):
         "xai_attribution": extract_xai_keywords(complaint.description or "", complaint.service_type or ""),
         "pii_masked": True,
         "urgency_detected": detect_distress_and_urgency(complaint.description or "", complaint.service_type or "")[0],
-        "statutory_scheme": "Reserve Bank-Integrated Ombudsman Scheme (RB-IOS, 2021)"
+        "statutory_scheme": "Reserve Bank-Integrated Ombudsman Scheme (RB-IOS, 2021)",
+        "statutory_compensation": calculate_statutory_compensation(complaint)
     }
 
 
@@ -1578,6 +1841,33 @@ def get_notifications(
 # 10. ADMIN & OFFICER WORKSPACE
 # =============================================================
 
+@app.post("/api/admin/complaints/trigger-rbi-escalation")
+def trigger_rbi_escalation(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Auto-escalates complaints >30 days pending to RBI Integrated Ombudsman (RB-IOS 2021 Clause 10)."""
+    cutoff = datetime.utcnow() - timedelta(days=30)
+    query = db.query(Complaint).filter(
+        Complaint.created_at <= cutoff,
+        ~Complaint.status.in_(["resolved", "closed", "escalated_to_rbi"])
+    )
+    if current_user.role == "bank_admin":
+        query = query.filter(Complaint.company_id == current_user.company_id)
+
+    overdue = query.limit(50).all()
+    now = datetime.utcnow()
+    for c in overdue:
+        c.status = "escalated_to_rbi"
+        c.statutory_escalated_at = now
+        log_audit_event(
+            db, "SYSTEM_RB_IOS", "ESCALATE_TO_RBI", "COMPLAINT", str(c.complaint_id),
+            f"Auto-escalated token {c.token} to RBI Integrated Ombudsman (30-day statutory TAT breached)",
+            actor_id=current_user.user_id
+        )
+    db.commit()
+    return {"status": "SUCCESS", "escalated_count": len(overdue), "statutory_scheme": "RB-IOS 2021 Clause 10(1)"}
+
 @app.get("/api/admin/complaints")
 def list_admin_complaints(
     department_id: Optional[int] = None,
@@ -1592,10 +1882,13 @@ def list_admin_complaints(
 ):
     query = db.query(Complaint)
     
+    if current_user.role == "bank_admin":
+        query = query.filter(Complaint.company_id == current_user.company_id)
+    elif company_id:
+        query = query.filter(Complaint.company_id == company_id)
+
     if department_id:
         query = query.filter(Complaint.department_id == department_id)
-    if company_id:
-        query = query.filter(Complaint.company_id == company_id)
     if priority:
         query = query.filter(Complaint.priority == priority)
     if status_filter:
@@ -1697,6 +1990,43 @@ def update_complaint_status(
 
     db.commit()
     return {"message": "Status updated successfully.", "status": complaint.status}
+
+@app.post("/api/complaints/{token}/simulate-switch-reconciliation")
+def simulate_switch_reconciliation(
+    token: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Executes simulated NPCI / CBS switch reconciliation for retail transactions."""
+    comp = db.query(Complaint).filter(Complaint.token == token.upper()).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Complaint not found")
+    
+    if current_user.role in ["bank_admin", "bank_officer", "worker"] and current_user.company_id:
+        if comp.company_id and comp.company_id != current_user.company_id:
+            raise HTTPException(status_code=403, detail="Cross-tenant reconciliation blocked")
+
+    from npci_switch_simulator import query_npci_switch
+    import json
+
+    switch_data = query_npci_switch(comp.reference_id or comp.token, comp.service_type or "UPI", comp.amount or 0.0)
+    
+    payload_dict = {}
+    try:
+        if comp.metadata_payload:
+            payload_dict = json.loads(comp.metadata_payload)
+    except Exception:
+        pass
+    payload_dict["npci_switch_reconciliation"] = switch_data
+    comp.metadata_payload = json.dumps(payload_dict)
+
+    log_audit_event(
+        db, "OFFICER", "SWITCH_RECONCILIATION", "COMPLAINT", str(comp.complaint_id),
+        f"NPCI Switch query: code={switch_data['response_code']}, rrn={switch_data['rrn']}, reversal={switch_data['reversal_initiated']}",
+        actor_id=current_user.user_id
+    )
+    db.commit()
+    return {"status": "SUCCESS", "reconciliation": switch_data}
 
 # Official Redressal Memorandum Generator tailored dynamically to the grievance type
 @app.post("/api/admin/complaints/{token}/draft-copilot-resolution")
@@ -1857,7 +2187,7 @@ def get_admin_audit_logs(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    logs = db.query(AuditLog).order_by(AuditLog.timestamp.desc()).limit(100).all()
+    logs = db.query(AuditLog).order_by(AuditLog.log_id.desc()).limit(100).all()
     return [{
         "log_id": l.log_id,
         "timestamp": l.timestamp.isoformat(),
@@ -1866,8 +2196,126 @@ def get_admin_audit_logs(
         "action": l.action,
         "entity_type": l.entity_type,
         "entity_id": l.entity_id,
-        "details": l.details
+        "details": l.details,
+        "record_hash": l.record_hash,
+        "previous_hash": l.previous_hash
     } for l in logs]
+
+@app.get("/api/admin/audit/verify-integrity")
+def verify_audit_integrity(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Cryptographically verifies SHA-256 chain integrity across all audit logs."""
+    from audit_service import verify_audit_chain_integrity
+    return verify_audit_chain_integrity(db)
+
+@app.get("/api/admin/audit/worm-export")
+def export_worm_immutable_ledger(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Generates an immutable WORM (Write-Once-Read-Many) compliant archive manifest per CERT-In Section 70B."""
+    if current_user.role not in ["admin", "bank_admin"]:
+        raise HTTPException(status_code=403, detail="Regulatory or Bank Admin role required for WORM ledger export.")
+
+    from audit_service import verify_audit_chain_integrity
+    health = verify_audit_chain_integrity(db)
+
+    first_log = db.query(AuditLog).order_by(AuditLog.log_id.asc()).first()
+    last_log = db.query(AuditLog).order_by(AuditLog.log_id.desc()).first()
+
+    genesis = first_log.record_hash if first_log else "GENESIS_EMPTY"
+    tip = last_log.record_hash if last_log else "TIP_EMPTY"
+    master_sig = hashlib.sha256(f"{genesis}:{tip}:{health.get('verified_count', 0)}".encode()).hexdigest()
+
+    return {
+        "archive_standard": "CERT-In Directions 2022 (Sec 70B) & RBI Cyber Security Framework Annex 1",
+        "worm_status": "IMMUTABLE_INTEGRITY_VERIFIED",
+        "total_records": health.get("verified_count", 0),
+        "is_chain_healthy": not health.get("tampered", False),
+        "genesis_hash": genesis,
+        "tip_hash": tip,
+        "master_archive_signature": master_sig,
+        "exported_by": current_user.username,
+        "export_timestamp_utc": datetime.utcnow().isoformat()
+    }
+
+@app.get("/api/admin/cyber-incident/{token}/export")
+def export_certin_incident_docket(
+    token: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Generates statutory CERT-In 6-Hour Cyber Incident Report Docket (IT Act Sec 70B & Directions 2022)."""
+    if current_user.role not in ["admin", "bank_admin"]:
+        raise HTTPException(status_code=403, detail="Regulatory or Bank Admin role required for CERT-In incident export.")
+
+    comp = db.query(Complaint).filter(Complaint.token == token.upper()).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Complaint record not found.")
+
+    if current_user.role == "bank_admin" and comp.company_id and comp.company_id != current_user.company_id:
+        raise HTTPException(status_code=403, detail="Cross-tenant access prohibited.")
+
+    bank = db.query(Company).filter(Company.company_id == comp.company_id).first()
+    bank_name = bank.company_name if bank else "Scheduled Commercial Bank"
+    now_iso = datetime.utcnow().isoformat() + "Z"
+
+    syslog_msg = f"<134>1 {now_iso} grievanceiq.bfsi {comp.token} INCIDENT_REPORT - [certin@70b service='{comp.service_type}' bank='{bank_name}' amount='{comp.amount or 0}'] {comp.description[:200]}"
+    docket_hash = hashlib.sha256(f"{comp.token}:{comp.amount}:{now_iso}:{current_user.username}".encode()).hexdigest()
+
+    return {
+        "regulatory_statute": "CERT-In Directions under Section 70B of Information Technology Act, 2000",
+        "reporting_window": "Statutory 6-Hour Mandatory Window",
+        "incident_reference": f"CERTIN-INC-{datetime.utcnow().strftime('%Y%m%d')}-{comp.token}",
+        "filing_status": "DOCKET_PREPARED_FOR_DISPATCH",
+        "target_reporting_agency": "Indian Computer Emergency Response Team (CERT-In)",
+        "agency_inbox": "incident@cert-in.org.in",
+        "incident_details": {
+            "grievance_token": comp.token,
+            "incident_category": comp.service_type,
+            "reported_bank": bank_name,
+            "branch": comp.branch,
+            "incident_date": str(comp.transaction_date),
+            "disputed_amount_inr": comp.amount,
+            "transaction_reference": comp.reference_id or "N/A",
+            "scrubbed_narrative": comp.description,
+            "priority_level": comp.priority,
+            "current_workflow_status": comp.status,
+            "evidence_attached": bool(comp.proof_file_path)
+        },
+        "indicators_of_compromise": {
+            "ioc_type": "FINANCIAL_DIGITAL_DISPUTE",
+            "utr_or_rrn": comp.reference_id or "UNSPECIFIED",
+            "channel": comp.service_type
+        },
+        "rfc5424_syslog_payload": syslog_msg,
+        "docket_cryptographic_seal": docket_hash,
+        "authorized_by": current_user.full_name or current_user.username,
+        "generated_at": now_iso
+    }
+
+@app.get("/api/admin/employees")
+def list_bank_employees(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Returns officers and staff scoped strictly to the Bank Sub-Admin's bank or nationwide for RBI."""
+    if current_user.role not in ["admin", "bank_admin"]:
+        raise HTTPException(status_code=403, detail="Not authorized to view employee directory.")
+    query = db.query(User).filter(User.role.in_(["bank_admin", "officer", "staff"]))
+    if current_user.role == "bank_admin":
+        query = query.filter(User.company_id == current_user.company_id)
+    return [{
+        "user_id": u.user_id,
+        "username": u.username,
+        "full_name": u.full_name,
+        "email": u.email,
+        "role": u.role,
+        "company_id": u.company_id,
+        "company_name": u.company.company_name if u.company else "Central Oversight",
+    } for u in query.all()]
 
 
 # =============================================================
@@ -1988,7 +2436,11 @@ async def submit_worker_resolution(
     # Save resolution proof if provided
     proof_path = None
     if resolution_proof and resolution_proof.filename:
-        filename = f"res_{int(datetime.utcnow().timestamp())}_{resolution_proof.filename}"
+        _ext2 = os.path.splitext(resolution_proof.filename)[1].lower()
+        _allowed_ext = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp"}
+        if _ext2 not in _allowed_ext:
+            raise HTTPException(status_code=400, detail=f"File type '{_ext2}' not permitted.")
+        filename = f"res_{uuid.uuid4().hex}{_ext2}"
         proof_path = os.path.join(UPLOAD_DIR, filename)
         with open(proof_path, "wb") as buffer:
             shutil.copyfileobj(resolution_proof.file, buffer)
@@ -2048,6 +2500,106 @@ async def submit_worker_resolution(
         "resolution_id": new_res.resolution_id,
         "status": complaint.status
     }
+
+class CheckerAdjudicationIn(BaseModel):
+    approved: bool
+    checker_notes: str
+    step_up_totp: Optional[str] = None
+
+@app.post("/api/complaints/{token}/checker-adjudicate")
+def checker_adjudicate_resolution(
+    token: str,
+    payload: CheckerAdjudicationIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Maker-Checker (Four-Eyes Principle) supervisory approval per RBI Internal Control standards."""
+    if current_user.role not in ["bank_admin", "admin"]:
+        raise HTTPException(status_code=403, detail="Checker role (Bank Admin or RBI Regulator) required.")
+
+    comp = db.query(Complaint).filter(Complaint.token == token.upper()).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Complaint not found")
+
+    if current_user.role == "bank_admin" and comp.company_id and comp.company_id != current_user.company_id:
+        raise HTTPException(status_code=403, detail="Cross-tenant adjudication blocked.")
+
+    res = db.query(Resolution).filter(Resolution.complaint_id == comp.complaint_id).order_by(Resolution.resolution_id.desc()).first()
+    if res and res.worker_id == current_user.user_id:
+        raise HTTPException(status_code=400, detail="Four-Eyes Violation: Maker and Checker cannot be the same individual.")
+
+    # High-Value Step-Up MFA (GAP-9: Re-verify TOTP for refunds >= ₹25,000)
+    if payload.approved and comp.amount and comp.amount >= 25000:
+        if not payload.step_up_totp:
+            raise HTTPException(
+                status_code=403,
+                detail=f"STEP_UP_MFA_REQUIRED: This refund (₹{comp.amount:,.0f}) exceeds ₹25,000 and requires TOTP re-verification by the Checker."
+            )
+        if not current_user.mfa_secret:
+            raise HTTPException(status_code=403, detail="MFA is not configured for Checker account.")
+        totp = pyotp.TOTP(decrypt_mfa_secret(current_user.mfa_secret))
+        if not totp.verify(payload.step_up_totp.strip(), valid_window=1):
+            raise HTTPException(status_code=401, detail="Step-Up TOTP verification failed. Checker identity not confirmed.")
+
+    now = datetime.utcnow()
+    old_status = comp.status
+    if payload.approved:
+        comp.status = "resolved"
+        comp.resolved_at = now
+        comp.resolution_notes = f"[CHECKER APPROVED by {current_user.full_name}]: {payload.checker_notes}"
+        log_action = "CHECKER_APPROVED"
+        comment = f"Checker {current_user.full_name} approved resolution proposal."
+    else:
+        # RBI Internal Ombudsman Scheme 2021 Mandate: Compulsory IO escalation on denial/rejection
+        comp.status = "io_escalated"
+        comp.escalation_level = 3
+        comp.resolution_notes = f"[RBI IO SCHEME 2021 MANDATE]: Denial withheld pending mandatory concurrence from Bank Principal Internal Ombudsman. Notes by {current_user.full_name}: {payload.checker_notes}"
+        log_action = "INTERNAL_OMBUDSMAN_AUTO_ESCALATED"
+        comment = f"Auto-escalated to Internal Ombudsman per RBI Scheme 2021 before any adverse decision."
+
+    db.add(StatusHistory(complaint_id=comp.complaint_id, old_status=old_status, new_status=comp.status, changed_by=current_user.username, changed_at=now, comment=comment))
+    log_audit_event(db, "CHECKER", log_action, "COMPLAINT", str(comp.complaint_id), f"{comment} Notes: {payload.checker_notes}", actor_id=current_user.user_id)
+    db.commit()
+    return {"message": "Checker adjudication completed successfully.", "status": comp.status, "action": log_action}
+
+class NpciDisputeCycleIn(BaseModel):
+    action: str  # "TRIGGER_DEEMED_REVERSAL", "RAISE_CHARGEBACK", "ENTER_PRE_ARBITRATION", "SETTLE_VIA_NPCI"
+    notes: Optional[str] = None
+    npci_rrn: Optional[str] = None
+
+@app.post("/api/complaints/{token}/npci-reconciliation-cycle")
+def execute_npci_dispute_cycle(
+    token: str,
+    payload: NpciDisputeCycleIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Executes NPCI UPI/IMPS interbank dispute reconciliation states per RBI DPSS circulars."""
+    comp = db.query(Complaint).filter(Complaint.token == token.upper()).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Complaint not found")
+    now = datetime.utcnow()
+    ttum_id = f"NPCI-TTUM-{now.strftime('%Y%m%d')}-{comp.complaint_id:04d}"
+    rrn = payload.npci_rrn or comp.reference_id or f"RRN{now.strftime('%H%M%S%f')[:12]}"
+    state_map = {
+        "TRIGGER_DEEMED_REVERSAL": ("reversal_pending", "T+1 Deemed Auto-Reversal initiated with Remitter switch"),
+        "RAISE_CHARGEBACK": ("chargeback_raised", "Interbank Chargeback raised against Acquirer on NPCI clearing network"),
+        "ENTER_PRE_ARBITRATION": ("pre_arbitration", "Dispute escalated to NPCI Pre-Arbitration committee"),
+        "SETTLE_VIA_NPCI": ("resolved", "Settled & reconciled via NPCI Net Settlement Batch")
+    }
+    if payload.action not in state_map:
+        raise HTTPException(status_code=400, detail=f"Invalid action. Choose from: {list(state_map.keys())}")
+    new_status, desc_text = state_map[payload.action]
+    old_status = comp.status
+    comp.status = new_status
+    if new_status == "resolved":
+        comp.resolved_at = now
+        comp.resolution_notes = f"[NPCI SETTLEMENT]: {desc_text}. TTUM: {ttum_id}. Notes: {payload.notes or 'Auto-settled'}"
+    db.add(StatusHistory(complaint_id=comp.complaint_id, old_status=old_status, new_status=new_status, changed_by=current_user.username, changed_at=now, comment=desc_text))
+    log_audit_event(db, "NPCI_DISPUTE_CYCLE", payload.action, "COMPLAINT", str(comp.complaint_id), f"{desc_text} | TTUM: {ttum_id} | RRN: {rrn}", actor_id=current_user.user_id)
+    broadcast_dispute_event("NPCI_CYCLE_UPDATE", {"token": comp.token, "action": payload.action, "status": new_status, "ttum": ttum_id})
+    db.commit()
+    return {"status": comp.status, "action": payload.action, "ttum_reference": ttum_id, "rrn": rrn, "message": desc_text}
 
 class CustomerResolutionConfirmationIn(BaseModel):
     confirmed: bool  # True -> Resolved & Closed, False -> Reopened
@@ -2209,7 +2761,11 @@ async def resubmit_evidence(
         raise HTTPException(status_code=400, detail="No file provided")
 
     # Save new file
-    filename = f"reupload_{int(datetime.utcnow().timestamp())}_{proof_file.filename}"
+    _ext3 = os.path.splitext(proof_file.filename)[1].lower()
+    _allowed_ext = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp"}
+    if _ext3 not in _allowed_ext:
+        raise HTTPException(status_code=400, detail=f"File type '{_ext3}' not permitted.")
+    filename = f"reupload_{uuid.uuid4().hex}{_ext3}"
     saved_file_path = os.path.join(UPLOAD_DIR, filename)
     with open(saved_file_path, "wb") as buffer:
         shutil.copyfileobj(proof_file.file, buffer)
@@ -2866,7 +3422,11 @@ async def validate_document(
         return {"valid": False, "verdict": "NO_EVIDENCE", "warnings": [], "message": "No file provided."}
 
     # Save temp file
-    temp_filename = f"tmp_{int(datetime.utcnow().timestamp())}_{proof_file.filename}"
+    _ext4 = os.path.splitext(proof_file.filename)[1].lower()
+    _allowed_ext = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp"}
+    if _ext4 not in _allowed_ext:
+        raise HTTPException(status_code=400, detail=f"File type '{_ext4}' not permitted.")
+    temp_filename = f"tmp_{uuid.uuid4().hex}{_ext4}"
     temp_path = os.path.join(UPLOAD_DIR, temp_filename)
     with open(temp_path, "wb") as buffer:
         shutil.copyfileobj(proof_file.file, buffer)

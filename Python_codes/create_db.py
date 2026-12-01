@@ -12,9 +12,21 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 DB_DIR = os.path.dirname(os.path.abspath(__file__))
-DATABASE_URL = f"sqlite:///{os.path.join(DB_DIR, 'grievanceiq.db')}"
+DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{os.path.join(DB_DIR, 'grievanceiq.db')}")
 
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+if DATABASE_URL.startswith("sqlite"):
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False, "timeout": 15})
+    from sqlalchemy import event
+    @event.listens_for(engine, "connect")
+    def set_sqlite_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=10000")
+        cursor.close()
+else:
+    engine = create_engine(DATABASE_URL, pool_size=20, max_overflow=10, pool_pre_ping=True)
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -62,10 +74,15 @@ class User(Base):
     email = Column(String(100), unique=True, nullable=True)
     hashed_password = Column(String(255), nullable=False)
     full_name = Column(String(100), default="Banking Officer")
-    role = Column(String(20), default="staff")  # "admin", "officer", "staff", "customer"
+    role = Column(String(20), default="staff")  # "admin", "bank_admin", "officer", "staff", "customer"
     department_id = Column(Integer, ForeignKey("departments.department_id"), nullable=True)
+    company_id = Column(Integer, ForeignKey("companies.company_id"), nullable=True)
+    mfa_enabled = Column(Boolean, default=False)
+    mfa_secret = Column(String(64), nullable=True)
+    backup_codes = Column(Text, nullable=True)
     is_active = Column(Boolean, default=True)
 
+    company = relationship("Company", backref="users")
     department = relationship("Department", back_populates="users")
     assigned_complaints = relationship("Complaint", back_populates="assigned_officer", foreign_keys="Complaint.current_assigned_officer_id")
 
@@ -104,6 +121,8 @@ class AuditLog(Base):
     entity_id = Column(String(50), nullable=False)
     details = Column(Text, nullable=True)
     timestamp = Column(DateTime, default=datetime.utcnow)
+    previous_hash = Column(String(64), nullable=True)
+    record_hash = Column(String(64), nullable=True)
 
 
 # ==========================================
@@ -131,6 +150,10 @@ class Complaint(Base):
     description = Column(Text, nullable=True)
     proof_file_path = Column(String(255), nullable=True)
     custom_fields = Column(Text, nullable=True)
+    metadata_payload = Column(Text, nullable=True)
+    parent_complaint_id = Column(Integer, ForeignKey("complaints.complaint_id"), nullable=True)
+    statutory_escalated_at = Column(DateTime, nullable=True)
+    statutory_compensation_amount = Column(Float, default=0.0)
     priority = Column(String(20), default="Medium")  # "High", "Medium", "Low"
     status = Column(String(30), default="open")  # "open", "in_progress", "resolved", "reopened", "closed", "escalated"
     

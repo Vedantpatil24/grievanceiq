@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
+import { maskClientText, sanitizeProofImageClientSide } from '../utils/piiMasker';
+import { getAuthToken, getAuthUser } from '../utils/authStorage';
 import { 
   ShieldAlert, CheckCircle, AlertTriangle, FileText, 
   ArrowRight, Upload, Building2, HelpCircle, CreditCard, 
@@ -317,11 +319,14 @@ export default function SubmitComplaint() {
     setMissingItems([]);
     setLoading(true);
 
+    // Ingestion Boundary: Client-side DPDP PII scrubbing before HTTP dispatch
+    const { sanitizedText: maskedDescription } = maskClientText(description);
+
     const formData = new FormData();
     formData.append('company_id', companyId);
     formData.append('service_type', serviceType);
     formData.append('transaction_date', transactionDate);
-    formData.append('description', description);
+    formData.append('description', maskedDescription);
     formData.append('branch', branch || 'Main Branch');
 
     if (activeConfig.needsAmount && amount) {
@@ -331,7 +336,8 @@ export default function SubmitComplaint() {
     }
 
     if (activeConfig.needsRef && referenceId) {
-      formData.append('reference_id', referenceId);
+      const { sanitizedText: maskedRef } = maskClientText(referenceId);
+      formData.append('reference_id', maskedRef);
     }
 
     if (activeConfig.needsCard4 && cardLast4) {
@@ -342,14 +348,16 @@ export default function SubmitComplaint() {
       formData.append('account_no', accountNo);
     }
 
-    const storedUser = JSON.parse(localStorage.getItem('grievanceiq_user') || '{}');
-    const token = localStorage.getItem('grievanceiq_token');
+    const storedUser = getAuthUser();
+    const token = getAuthToken();
     if (storedUser && storedUser.user_id) {
       formData.append('customer_id', storedUser.user_id);
     }
 
     if (proofFile) {
-      formData.append('proof_file', proofFile);
+      // In-browser canvas sanitization for uploaded document proof
+      const sanitizedBlob = await sanitizeProofImageClientSide(proofFile);
+      formData.append('proof_file', sanitizedBlob, proofFile.name);
     }
 
     try {

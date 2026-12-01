@@ -256,7 +256,7 @@ def get_bank_leaderboard(db: Session, selected_month: str = None) -> dict:
             sum(case when cmp.status in ('resolved', 'closed', 'RESOLVED', 'CLOSED') then 1 else 0 end) as total_resolved,
             sum(case when cmp.sla_breached = 1 then 1 else 0 end) as total_breached,
             sum(case when cmp.status = 'reopened' or cmp.reopen_count > 0 then 1 else 0 end) as total_reopened,
-            avg(case when cmp.resolved_at is not null then (julianday(cmp.resolved_at) - julianday(cmp.created_at)) else null end) as avg_tat
+            avg(case when cmp.resolved_at is not null then (strftime('%s', cmp.resolved_at) - strftime('%s', cmp.created_at)) / 86400.0 else null end) as avg_tat
         FROM complaints cmp
         JOIN companies c ON cmp.company_id = c.company_id
         WHERE substr(cmp.created_at, 1, 7) = :month

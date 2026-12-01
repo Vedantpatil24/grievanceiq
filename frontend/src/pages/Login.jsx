@@ -3,9 +3,11 @@ import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2, Lock, Mail, Eye, EyeOff, UserPlus, LogIn,
-  AlertCircle, CheckCircle, ChevronRight, Shield, Landmark, Globe
+  AlertCircle, CheckCircle, ChevronRight, Shield, Landmark, Globe,
+  KeyRound, ShieldCheck
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { setAuthToken, setAuthUser, clearAuth } from '../utils/authStorage';
 
 export default function Login() {
   const navigate = useNavigate();
@@ -21,12 +23,22 @@ export default function Login() {
   const [showPass, setShowPass] = useState(false);
   const [showConfirmPass, setShowConfirmPass] = useState(false);
 
+  // Two-Factor Authentication (2FA) States
+  const [mfaStep, setMfaStep] = useState(false);
+  const [preAuthToken, setPreAuthToken] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [mfaUser, setMfaUser] = useState(null);
+
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
 
   const handleRoleChange = (role) => {
     setLoginRole(role);
+    setMfaStep(false);
+    setPreAuthToken('');
+    setTotpCode('');
+    setMfaUser(null);
     setErrorMsg(null);
     setSuccessMsg(null);
     setEmail('');
@@ -50,31 +62,72 @@ export default function Login() {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
       });
 
+      // Handle Two-Factor Authentication Prompt
+      if (res.data.mfa_required) {
+        setMfaStep(true);
+        setPreAuthToken(res.data.pre_auth_token);
+        setMfaUser(res.data.user);
+        setErrorMsg(null);
+        return;
+      }
+
       const user = res.data.user;
-      localStorage.setItem('grievanceiq_token', res.data.access_token);
-      localStorage.setItem('grievanceiq_user', JSON.stringify(user));
+      setAuthToken(res.data.access_token);
+      setAuthUser(user);
 
       const role = (user.role || '').toUpperCase();
 
       if (loginRole === 'admin') {
-        if (role !== 'ADMIN' && role !== 'OFFICER' && role !== 'STAFF') {
+        if (role !== 'ADMIN' && role !== 'BANK_ADMIN' && role !== 'OFFICER' && role !== 'STAFF') {
           setErrorMsg(lang === 'hi' ? 'पहुंच अस्वीकृत। यह खाता बैंक स्टाफ विशेषाधिकार नहीं रखता।' : 'Access denied. This account does not have staff privileges.');
-          localStorage.removeItem('grievanceiq_token');
-          localStorage.removeItem('grievanceiq_user');
+          clearAuth();
           return;
         }
-        navigate(role === 'ADMIN' ? '/admin' : '/employee');
+        navigate((role === 'ADMIN' || role === 'BANK_ADMIN') ? '/admin' : '/employee');
       } else {
         if (role !== 'CUSTOMER' && role !== 'USER') {
           setErrorMsg(lang === 'hi' ? 'यह ईमेल स्टाफ खाते से संबद्ध है। कृपया "स्टाफ लॉगिन" टैब का उपयोग करें।' : 'This email belongs to a staff account. Please use the "Staff Login" tab.');
-          localStorage.removeItem('grievanceiq_token');
-          localStorage.removeItem('grievanceiq_user');
+          clearAuth();
           return;
         }
         navigate('/submit');
       }
     } catch (err) {
       setErrorMsg(err.response?.data?.detail || (lang === 'hi' ? 'अमान्य क्रेडेंशियल। कृपया ईमेल और पासवर्ड की जांच करें।' : 'Invalid credentials. Please check your email and password.'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMfaVerify = async (e) => {
+    e.preventDefault();
+    if (!totpCode.trim()) {
+      setErrorMsg('Please enter your 6-digit TOTP code or emergency backup code.');
+      return;
+    }
+    setLoading(true);
+    setErrorMsg(null);
+
+    try {
+      const res = await axios.post('/api/auth/mfa/verify', {
+        pre_auth_token: preAuthToken,
+        totp_code: totpCode.trim()
+      });
+
+      const user = res.data.user;
+      setAuthToken(res.data.access_token);
+      setAuthUser(user);
+
+      const role = (user.role || '').toUpperCase();
+      if (role === 'ADMIN' || role === 'BANK_ADMIN') {
+        navigate('/admin');
+      } else if (role === 'OFFICER' || role === 'STAFF') {
+        navigate('/employee');
+      } else {
+        navigate('/submit');
+      }
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || 'Invalid 2FA code. Please verify the 6 digits from your Authenticator app or enter a valid backup code.');
     } finally {
       setLoading(false);
     }
@@ -283,78 +336,20 @@ export default function Login() {
         {/* Header */}
         <div style={{ marginBottom: '28px' }}>
           <h2 style={{ fontSize: '1.45rem', fontWeight: '800', color: '#0f172a', margin: '0 0 6px 0' }}>
-            {loginRole === 'customer'
-              ? (customerMode === 'signup' ? t('login_create_acc') : t('login_welcome_back'))
-              : t('login_staff_title')}
+            {mfaStep
+              ? 'Two-Factor Authentication'
+              : (loginRole === 'customer'
+                ? (customerMode === 'signup' ? t('login_create_acc') : t('login_welcome_back'))
+                : t('login_staff_title'))}
           </h2>
           <p style={{ color: '#6b7280', fontSize: '0.875rem', margin: 0 }}>
-            {loginRole === 'customer'
-              ? (customerMode === 'signup'
-                ? t('login_register_subtitle')
-                : t('login_cust_subtitle'))
-              : t('login_staff_subtitle')}
+            {mfaStep
+              ? 'Enter your 6-digit TOTP code or emergency backup code to proceed.'
+              : (loginRole === 'customer'
+                ? (customerMode === 'signup' ? t('login_register_subtitle') : t('login_cust_subtitle'))
+                : t('login_staff_subtitle'))}
           </p>
         </div>
-
-        {/* Role Toggle */}
-        <div style={{ display: 'flex', background: '#f1f5f9', borderRadius: '10px', padding: '4px', marginBottom: '22px' }}>
-          {[
-            { id: 'customer', label: t('login_cust_tab') },
-            { id: 'admin', label: t('login_staff_tab') },
-          ].map(tab => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => handleRoleChange(tab.id)}
-              style={{
-                flex: 1, padding: '9px 6px', border: 'none', borderRadius: '7px', cursor: 'pointer',
-                background: loginRole === tab.id ? 'white' : 'transparent',
-                fontWeight: loginRole === tab.id ? '700' : '500',
-                color: loginRole === tab.id ? '#1e40af' : '#6b7280',
-                fontSize: '0.83rem',
-                boxShadow: loginRole === tab.id ? '0 1px 4px rgba(0,0,0,0.12)' : 'none',
-                transition: 'all 0.2s',
-              }}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Quick-fill demo buttons */}
-        <div style={{ display: 'flex', gap: '6px', marginBottom: '14px', flexWrap: 'wrap' }}>
-          {loginRole === 'customer' ? (
-            <button type="button" onClick={() => { setEmail('user@test.com'); setPassword('user123'); setCustomerMode('signin'); setErrorMsg(null); }}
-              style={{ fontSize: '0.72rem', padding: '4px 10px', border: '1px solid #bfdbfe', borderRadius: '20px', background: '#eff6ff', color: '#1d4ed8', cursor: 'pointer', fontWeight: '600' }}>
-              🧪 Demo Customer
-            </button>
-          ) : (
-            <>
-              <button type="button" onClick={() => { setEmail('admin@grievanceiq.in'); setPassword('admin123'); setErrorMsg(null); }}
-                style={{ fontSize: '0.72rem', padding: '4px 10px', border: '1px solid #bfdbfe', borderRadius: '20px', background: '#eff6ff', color: '#1d4ed8', cursor: 'pointer', fontWeight: '600' }}>
-                🔑 Demo Admin
-              </button>
-              <button type="button" onClick={() => { setEmail('officer_retail'); setPassword('emp123'); setErrorMsg(null); }}
-                style={{ fontSize: '0.72rem', padding: '4px 10px', border: '1px solid #d1fae5', borderRadius: '20px', background: '#ecfdf5', color: '#065f46', cursor: 'pointer', fontWeight: '600' }}>
-                👮 Demo Officer
-              </button>
-            </>
-          )}
-        </div>
-
-
-
-        {/* Customer mode tabs */}
-        {loginRole === 'customer' && (
-          <div style={{ display: 'flex', borderBottom: '1px solid #e5e7eb', marginBottom: '20px' }}>
-            <button style={tabBtnStyle(customerMode === 'signin')} onClick={() => { setCustomerMode('signin'); setErrorMsg(null); }}>
-              {t('login_tab_signin')}
-            </button>
-            <button style={tabBtnStyle(customerMode === 'signup')} onClick={() => { setCustomerMode('signup'); setErrorMsg(null); }}>
-              {t('login_tab_signup')}
-            </button>
-          </div>
-        )}
 
         {/* Alerts */}
         {errorMsg && (
@@ -369,6 +364,137 @@ export default function Login() {
             <span style={{ color: '#166534', fontSize: '0.85rem' }}>{successMsg}</span>
           </div>
         )}
+
+        {/* ── MFA 2FA PROMPT CARD ── */}
+        {mfaStep ? (
+          <form onSubmit={handleMfaVerify} style={{ marginTop: '10px' }}>
+            <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', marginBottom: '18px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#1e40af', fontWeight: '700', fontSize: '0.9rem', marginBottom: '4px' }}>
+                <Shield size={16} />
+                <span>Security Verification Required</span>
+              </div>
+              <p style={{ margin: '0 0 10px 0', fontSize: '0.82rem', color: '#475569', lineHeight: '1.4' }}>
+                Signed in as <strong>{mfaUser?.email || mfaUser?.full_name}</strong>
+                {mfaUser?.company_name && <span style={{ color: '#1e40af', fontWeight: '600' }}> ({mfaUser.company_name})</span>}.
+              </p>
+              <div style={{ fontSize: '0.74rem', background: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0', borderRadius: '6px', padding: '6px 10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span>🛡️ RFC 6238 TOTP Standard &bull; Google / MS Authenticator</span>
+              </div>
+            </div>
+
+            <div style={{ marginBottom: '18px' }}>
+              <label style={labelStyle}>Enter 6-Digit Authenticator Code or Backup Key</label>
+              <div style={{ position: 'relative' }}>
+                <KeyRound size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#9ca3af' }} />
+                <input
+                  type="text"
+                  style={{ ...inputStyle, letterSpacing: '3px', fontSize: '1.1rem', fontWeight: '700', textAlign: 'center', paddingLeft: '36px' }}
+                  placeholder="000000 or BACKUP-CODE"
+                  value={totpCode}
+                  onChange={e => setTotpCode(e.target.value.toUpperCase())}
+                  required
+                  autoFocus
+                />
+              </div>
+              <div style={{ marginTop: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
+                <span style={{ fontSize: '0.72rem', color: '#64748b' }}>Emergency Demo Key:</span>
+                {mfaUser?.email?.includes('sbi') && (
+                  <button type="button" onClick={() => setTotpCode('SBI-SEC-01')} style={{ fontSize: '0.72rem', color: '#2563eb', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '2px 8px', cursor: 'pointer', fontWeight: '600' }}>
+                    Auto-fill SBI-SEC-01
+                  </button>
+                )}
+                {mfaUser?.email?.includes('rbi') && (
+                  <button type="button" onClick={() => setTotpCode('RBI-SEC-01')} style={{ fontSize: '0.72rem', color: '#b45309', background: '#fef3c7', border: '1px solid #fde68a', borderRadius: '12px', padding: '2px 8px', cursor: 'pointer', fontWeight: '600' }}>
+                    Auto-fill RBI-SEC-01
+                  </button>
+                )}
+                {mfaUser?.email?.includes('hdfc') && (
+                  <button type="button" onClick={() => setTotpCode('HDF-SEC-01')} style={{ fontSize: '0.72rem', color: '#0369a1', background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: '12px', padding: '2px 8px', cursor: 'pointer', fontWeight: '600' }}>
+                    Auto-fill HDF-SEC-01
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <button type="submit" style={btnPrimary} disabled={loading}>
+              {loading ? 'Verifying 2FA...' : <><ShieldCheck size={16} /> Complete Secure Login</>}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => { setMfaStep(false); setPreAuthToken(''); setTotpCode(''); setErrorMsg(null); }}
+              style={{ width: '100%', marginTop: '10px', padding: '9px', background: 'transparent', border: '1px solid #cbd5e1', borderRadius: '8px', color: '#64748b', fontSize: '0.82rem', fontWeight: '600', cursor: 'pointer' }}
+            >
+              Cancel & Return
+            </button>
+          </form>
+        ) : (
+          <>
+            {/* Role Toggle */}
+            <div style={{ display: 'flex', background: '#f1f5f9', borderRadius: '10px', padding: '4px', marginBottom: '22px' }}>
+              {[
+                { id: 'customer', label: t('login_cust_tab') },
+                { id: 'admin', label: t('login_staff_tab') },
+              ].map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => handleRoleChange(tab.id)}
+                  style={{
+                    flex: 1, padding: '9px 6px', border: 'none', borderRadius: '7px', cursor: 'pointer',
+                    background: loginRole === tab.id ? 'white' : 'transparent',
+                    fontWeight: loginRole === tab.id ? '700' : '500',
+                    color: loginRole === tab.id ? '#1e40af' : '#6b7280',
+                    fontSize: '0.83rem',
+                    boxShadow: loginRole === tab.id ? '0 1px 4px rgba(0,0,0,0.12)' : 'none',
+                    transition: 'all 0.2s',
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Quick-fill demo buttons */}
+            <div style={{ display: 'flex', gap: '6px', marginBottom: '14px', flexWrap: 'wrap' }}>
+              {loginRole === 'customer' ? (
+                <button type="button" onClick={() => { setEmail('user@test.com'); setPassword('user123'); setCustomerMode('signin'); setErrorMsg(null); }}
+                  style={{ fontSize: '0.72rem', padding: '4px 10px', border: '1px solid #bfdbfe', borderRadius: '20px', background: '#eff6ff', color: '#1d4ed8', cursor: 'pointer', fontWeight: '600' }}>
+                  🧪 Demo Customer
+                </button>
+              ) : (
+                <>
+                  <button type="button" onClick={() => { setEmail('rbi_admin'); setPassword('Admin@rbi2026'); setErrorMsg(null); }}
+                    style={{ fontSize: '0.72rem', padding: '4px 8px', border: '1px solid #fde68a', borderRadius: '20px', background: '#fef3c7', color: '#92400e', cursor: 'pointer', fontWeight: '700' }}>
+                    ⚖️ RBI Admin
+                  </button>
+                  <button type="button" onClick={() => { setEmail('admin_sbi'); setPassword('Admin@sbi2026'); setErrorMsg(null); }}
+                    style={{ fontSize: '0.72rem', padding: '4px 8px', border: '1px solid #bfdbfe', borderRadius: '20px', background: '#eff6ff', color: '#1d4ed8', cursor: 'pointer', fontWeight: '700' }}>
+                    🏛️ SBI Admin
+                  </button>
+                  <button type="button" onClick={() => { setEmail('admin_hdfc'); setPassword('Admin@hdfc2026'); setErrorMsg(null); }}
+                    style={{ fontSize: '0.72rem', padding: '4px 8px', border: '1px solid #bae6fd', borderRadius: '20px', background: '#f0f9ff', color: '#0369a1', cursor: 'pointer', fontWeight: '700' }}>
+                    🏦 HDFC Admin
+                  </button>
+                  <button type="button" onClick={() => { setEmail('officer_retail'); setPassword('emp123'); setErrorMsg(null); }}
+                    style={{ fontSize: '0.72rem', padding: '4px 8px', border: '1px solid #d1fae5', borderRadius: '20px', background: '#ecfdf5', color: '#065f46', cursor: 'pointer', fontWeight: '600' }}>
+                    👮 Officer
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Customer mode tabs */}
+            {loginRole === 'customer' && (
+              <div style={{ display: 'flex', borderBottom: '1px solid #e5e7eb', marginBottom: '20px' }}>
+                <button style={tabBtnStyle(customerMode === 'signin')} onClick={() => { setCustomerMode('signin'); setErrorMsg(null); }}>
+                  {t('login_tab_signin')}
+                </button>
+                <button style={tabBtnStyle(customerMode === 'signup')} onClick={() => { setCustomerMode('signup'); setErrorMsg(null); }}>
+                  {t('login_tab_signup')}
+                </button>
+              </div>
+            )}
 
         {/* ── ADMIN FORM ── */}
         {loginRole === 'admin' && (
@@ -561,6 +687,8 @@ export default function Login() {
               </button>
             </p>
           </form>
+        )}
+          </>
         )}
 
         {/* Footer */}

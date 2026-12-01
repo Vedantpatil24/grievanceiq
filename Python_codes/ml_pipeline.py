@@ -40,6 +40,24 @@ CATEGORY_TO_DEPT = {
     "Credit Reporting": "Credit Bureau Liaison Team",
 }
 
+# Nandi RBI-Integrated Ombudsman taxonomy to GrievanceIQ routing
+NANDI_CATEGORY_MAP = {
+    "bank.digital_banking": ("Bank Accounts and Services", "Digital & UPI Banking"),
+    "bank.atm_debit_card": ("Bank Accounts and Services", "Cards & ATM Services"),
+    "bank.fraud_unauthorised_txn": ("Bank Accounts and Services", "Fraud & Risk Management"),
+    "bank.credit_card": ("Credit Card Services", "Card Disputes Team"),
+    "bank.loan_advances": ("Loans", "Loans & Advances"),
+    "bank.recovery_harassment": ("Debt Collection", "Collections Compliance Team"),
+    "bank.staff_behaviour": ("Debt Collection", "Collections Compliance Team"),
+    "bank.deposit_account": ("Bank Accounts and Services", "Retail Banking Team"),
+    "bank.kyc_freeze": ("Bank Accounts and Services", "Account & Branch Operations"),
+    "bank.credit_report": ("Credit Reporting", "Credit Bureau Liaison Team"),
+    "bank.pension_senior": ("Bank Accounts and Services", "Account & Branch Operations"),
+    "bank.remittance_cheque": ("Bank Accounts and Services", "Retail Banking Team"),
+    "bank.misselling_parabanking": ("Bank Accounts and Services", "Retail Banking Team"),
+    "bank.other": ("Bank Accounts and Services", "Retail Banking Team"),
+}
+
 # High-risk financial severity keywords for priority enhancement (English, Hindi, Hinglish)
 HIGH_SEVERITY_KEYWORDS = [
     "unauthorized", "fraud", "hacked", "stolen", "scam", "phishing",
@@ -103,12 +121,16 @@ def classify_complaint(text: str, amount: float = None) -> dict:
     elif raw_priority not in ["High", "Medium", "Low"]:
         refined_priority = "Medium"
 
-    dept_name = CATEGORY_TO_DEPT.get(pred_category, "Retail Banking Team")
+    if pred_category in NANDI_CATEGORY_MAP:
+        mapped_cat, dept_name = NANDI_CATEGORY_MAP[pred_category]
+    else:
+        mapped_cat = pred_category
+        dept_name = CATEGORY_TO_DEPT.get(pred_category, "Retail Banking Team")
 
     return {
-        "predicted_category": pred_category,
+        "predicted_category": mapped_cat,
         "department_name": dept_name,
         "priority": refined_priority,
         "confidence": round(confidence, 3),
-        "model_version": "svm_v1_tfidf8k"
+        "model_version": "nandi_indic_bfsi_v1"
     }

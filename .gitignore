@@ -1,38 +1,78 @@
-# Large/raw dataset - not needed in repo
-Dataset/complaints.csv
+# .gitignore — GrievanceIQ Production
 
-# Database file - regenerate from scripts instead
-Dataset/grievanceiq.db
-*.db
-*.db.backup
-
-# Node dependencies - regenerate with npm install
-frontend/node_modules/
-frontend/dist/
-
-# Python cache
-__pycache__/
-*.pyc
-
+# ── Environment & Secrets ────────────────────────────────────────────────────
+.env
+*.env
+!.env.example
 db_url.txt
 
-# Trained model files
-*.joblib
+# ── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+*.egg
+.venv/
+venv/
+env/
 
-# Uploads directory and backup database
+# ── Database ─────────────────────────────────────────────────────────────────
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# ── Large Datasets (>100MB GitHub limit) ─────────────────────────────────────
+Dataset/train.jsonl
+
+# ── Scratch / Temp Artifacts ─────────────────────────────────────────────────
+archive/
+search_*.py
+check_*.py
+find_*.py
+list_*.py
+inspect_*.py
+compare_clean.py
+count_complaints.py
+test_clean_logic.py
+test_convert.py
+test_export.ps1
+test_out.pdf
+slide_*.png
+
+# ── Node / React ─────────────────────────────────────────────────────────────
+node_modules/
+frontend/dist/
+frontend/.next/
+
+# ── ML Models (large binary — store in Git LFS or S3) ──────────────────────
+*.pkl
+*.joblib
+*.h5
+*.bin
+*.safetensors
+
+# ── Uploads ──────────────────────────────────────────────────────────────────
 Python_codes/uploads/
 uploads/
-Dataset/*_backup.db
-Dataset/grievanceiq_backup.db
-patch_*.py
-patch_*.js
-inspect_*.py
-check_*.py
-list_*.py
-generate_*.py
-apply_*.py
-dedup_*.py
-verify_*.py
-test_*.js
-commit_msg.txt
-generated_images/
+
+# ── SSL Certs (never commit private keys) ───────────────────────────────────
+nginx/ssl/*.key
+nginx/ssl/*.crt
+nginx/ssl/*.pem
+
+# ── IDE ──────────────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ── Logs ─────────────────────────────────────────────────────────────────────
+*.log
+logs/

@@ -19,36 +19,34 @@ def assign_optimal_officer(
     Finds active officers in complaint.department_id and assigns the one
     with the fewest open/in-progress tickets (workload balancing).
     """
-    # 1. Query candidate officers
+    # 1. Query candidate officers with Bank-specific isolation
     query = db.query(User).filter(
         User.is_active == True,
         User.role.in_(["officer", "staff", "admin"])
     )
+    if complaint.company_id:
+        bank_matches = query.filter(User.company_id == complaint.company_id).all()
+        if bank_matches:
+            query = query.filter(User.company_id == complaint.company_id)
+
     if complaint.department_id:
-        dept_officers = query.filter(User.department_id == complaint.department_id).all()
-        if dept_officers:
-            candidates = dept_officers
-        else:
-            candidates = query.all()
+        candidates = query.filter(User.department_id == complaint.department_id).all() or query.all()
     else:
         candidates = query.all()
 
     if not candidates:
         return None
 
-    # 2. Count active assigned tickets for each candidate
-    best_officer = candidates[0]
-    min_workload = 999999
-
-    for officer in candidates:
-        active_count = db.query(func.count(Complaint.complaint_id)).filter(
-            Complaint.current_assigned_officer_id == officer.user_id,
+    # 2. Workload balancing: Single-pass group_by instead of N+1 loop queries
+    workloads = dict(
+        db.query(Complaint.current_assigned_officer_id, func.count(Complaint.complaint_id))
+        .filter(
+            Complaint.current_assigned_officer_id.in_([o.user_id for o in candidates]),
             Complaint.status.in_(["open", "in_progress", "escalated", "reopened"])
-        ).scalar()
-
-        if active_count < min_workload:
-            min_workload = active_count
-            best_officer = officer
+        )
+        .group_by(Complaint.current_assigned_officer_id).all()
+    )
+    best_officer = min(candidates, key=lambda o: workloads.get(o.user_id, 0))
 
     # 3. Apply assignment
     prev_officer_id = complaint.current_assigned_officer_id

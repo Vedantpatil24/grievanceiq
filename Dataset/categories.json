@@ -1,0 +1,373 @@
+[
+ {
+  "category": "bank.atm_debit_card",
+  "desc": "ATM cash not dispensed, debit card blocked, card charges or replacement",
+  "tier": "form",
+  "official": "RB-IOS form i ATM/Debit Cards",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.digital_banking",
+  "desc": "UPI, IMPS, NEFT, net or mobile banking failure, pending or failed transfer, wallet problems",
+  "tier": "form",
+  "official": "RB-IOS form v Internet/Mobile/Electronic Banking",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.fraud_unauthorised_txn",
+  "desc": "Unauthorised or fraudulent debit, phishing, SIM swap, card skimming, scam payment",
+  "tier": "derived",
+  "official": "split of RB-IOS i/iii/v; CPGRAMS DFS-Banking 'Fraud'",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.credit_card",
+  "desc": "Credit card billing, charges, limits, closure, disputed card transactions",
+  "tier": "form",
+  "official": "RB-IOS form iii Credit Cards",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.loan_advances",
+  "desc": "Loan sanction or disbursal, interest or EMI, foreclosure, return of property documents, NBFC or app loans",
+  "tier": "form",
+  "official": "RB-IOS form vi Loans and advances",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.recovery_harassment",
+  "desc": "Recovery agents, coercive collection calls or visits, Fair Practices Code breaches",
+  "tier": "derived",
+  "official": "split of RB-IOS vi (recovery agents, harassment, FPC)",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.deposit_account",
+  "desc": "Savings or current account opening, operation, closure, charges, minimum balance, interest, locker",
+  "tier": "form",
+  "official": "RB-IOS form iv Deposit Account",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.kyc_freeze",
+  "desc": "KYC update problems, account frozen or debit-frozen",
+  "tier": "form",
+  "official": "RB-IOS form xi KYC updation",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.remittance_cheque",
+  "desc": "Cheque, demand draft or bill collection, inward or outward remittance",
+  "tier": "form",
+  "official": "RB-IOS form xiv Remittance and collection",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.pension_senior",
+  "desc": "Pension credited by a bank, arrears, facilities for senior citizens",
+  "tier": "form",
+  "official": "RB-IOS form x Pensions and facilities for Senior Citizens",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.misselling_parabanking",
+  "desc": "Insurance, mutual fund or other third-party product sold by a bank, mis-selling",
+  "tier": "form",
+  "official": "RB-IOS form viii Para-Banking, ix Mis-selling",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.staff_behaviour",
+  "desc": "Rude, discriminatory or corrupt behaviour by bank staff",
+  "tier": "form",
+  "official": "RB-IOS form xiii Staff behaviour",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.credit_report",
+  "desc": "Credit score or credit bureau report errors",
+  "tier": "derived",
+  "official": "RBI annual report CIC rows",
+  "domain": "bank"
+ },
+ {
+  "category": "bank.other",
+  "desc": "Other banking: notes and coins, guarantees, premises, government business, access for differently abled",
+  "tier": "form",
+  "official": "RB-IOS form ii, vii, xii, xv, xvi",
+  "domain": "bank"
+ },
+ {
+  "category": "ins.death_claim",
+  "desc": "Life insurance death claim delayed or rejected",
+  "tier": "form",
+  "official": "IRDAI life: Death Claims",
+  "domain": "ins"
+ },
+ {
+  "category": "ins.survival_maturity",
+  "desc": "Survival benefit, maturity or annuity payout delayed or wrong",
+  "tier": "form",
+  "official": "IRDAI life: Survival Claims",
+  "domain": "ins"
+ },
+ {
+  "category": "ins.health_claim",
+  "desc": "Health insurance cashless denial or delay, reimbursement rejected or partly paid",
+  "tier": "form",
+  "official": "IRDAI life: Health Claims; non-life: Claims x Health",
+  "domain": "ins"
+ },
+ {
+  "category": "ins.motor_claim",
+  "desc": "Motor insurance own-damage or third-party claim, survey delay",
+  "tier": "form",
+  "official": "IRDAI non-life: Claims x Motor",
+  "domain": "ins"
+ },
+ {
+  "category": "ins.property_crop_other_claim",
+  "desc": "Fire, crop, travel or other non-life claims, surveyor or loss assessment",
+  "tier": "form",
+  "official": "IRDAI non-life: Claims x Fire/Crop/Misc",
+  "domain": "ins"
+ },
+ {
+  "category": "ins.policy_servicing",
+  "desc": "Surrender, policy loan, nominee or address change, revival, policy document not received",
+  "tier": "form",
+  "official": "IRDAI life: Policy Servicing; non-life: Policy Related",
+  "domain": "ins"
+ },
+ {
+  "category": "ins.proposal_processing",
+  "desc": "Proposal pending or rejected, cover note not issued",
+  "tier": "form",
+  "official": "IRDAI: Proposal Processing; Cover Note",
+  "domain": "ins"
+ },
+ {
+  "category": "ins.misselling_ufbp",
+  "desc": "Policy mis-sold by an insurer or agent, unfair business practice, fake bonus calls",
+  "tier": "form",
+  "official": "IRDAI life: Unfair Business Practices; non-life: Product/Sales related",
+  "domain": "ins"
+ },
+ {
+  "category": "ins.ulip",
+  "desc": "ULIP fund value, switch or NAV problems",
+  "tier": "form",
+  "official": "IRDAI life: ULIP Related",
+  "domain": "ins"
+ },
+ {
+  "category": "ins.premium_refund",
+  "desc": "Premium wrongly debited, refund or free-look cancellation not paid",
+  "tier": "form",
+  "official": "IRDAI non-life: Premium; Refund",
+  "domain": "ins"
+ },
+ {
+  "category": "ins.coverage_policy_terms",
+  "desc": "Dispute about what the policy covers or its terms",
+  "tier": "form",
+  "official": "IRDAI non-life: Coverage",
+  "domain": "ins"
+ },
+ {
+  "category": "ins.other",
+  "desc": "Other insurance complaints",
+  "tier": "form",
+  "official": "IRDAI: Others",
+  "domain": "ins"
+ },
+ {
+  "category": "gov.pf_epfo",
+  "desc": "PF withdrawal, settlement, transfer, member detail correction, employer not depositing PF",
+  "tier": "cpgrams",
+  "official": "MoLBR PF categories",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.pension",
+  "desc": "EPS, civil or defence pension from a government body",
+  "tier": "cpgrams",
+  "official": "MoLBR Pension (EPS); uniform 'Pension Related'",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.employee_service",
+  "desc": "Pay, allowances and service matters of government employees",
+  "tier": "cpgrams",
+  "official": "uniform 'Employee Services Related'; Defence Finance 'Pay & Allowance'",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.agri_pmkisan",
+  "desc": "PM-KISAN instalments stopped or not received, land record approval",
+  "tier": "cpgrams",
+  "official": "DOAAC PM-KISAN categories",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.housing_pmay",
+  "desc": "PMAY housing benefit or HUDCO",
+  "tier": "cpgrams",
+  "official": "DOURD PMAY; MoHUA HUDCO",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.income_tax_pan",
+  "desc": "Income tax refund, wrong demand, PAN problems",
+  "tier": "cpgrams",
+  "official": "CBDT Refund/Wrong Demand; PAN Issues",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.aadhaar",
+  "desc": "Aadhaar update or enrolment problems",
+  "tier": "cpgrams",
+  "official": "UIDAI Non Updation of AADHAAR",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.passport",
+  "desc": "Passport application or police verification delay",
+  "tier": "cpgrams",
+  "official": "MEA Passport Application Related",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.postal",
+  "desc": "Postal article delayed, not delivered or lost, post office savings",
+  "tier": "cpgrams",
+  "official": "DPOST Delay/Non-Delivery/Abstraction",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.railways",
+  "desc": "Train ticket, refund, onboard service or station problems",
+  "tier": "inferred",
+  "official": "Railways (category names not published)",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.roads_transport",
+  "desc": "Road condition, driving licence or vehicle registration, transport",
+  "tier": "cpgrams",
+  "official": "MoRTH Roads; Transport Related",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.health_hospitals",
+  "desc": "Government hospital, CGHS or PM-JAY treatment denied or poor",
+  "tier": "cpgrams",
+  "official": "DHLTH Hospitals",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.lpg_fuel",
+  "desc": "LPG booking, delivery, agency or short weight",
+  "tier": "cpgrams",
+  "official": "MoPNG LPG/LPG Agency Related",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.ration_pds",
+  "desc": "Ration card or public distribution supply",
+  "tier": "inferred",
+  "official": "Food & Public Distribution (names not published)",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.cooperative",
+  "desc": "Cooperative society or cooperative bank disputes",
+  "tier": "cpgrams",
+  "official": "MoCOP Central Registrar and Cooperative Society",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.corruption_misconduct",
+  "desc": "Bribery, misbehaviour or harassment by government officials",
+  "tier": "cpgrams",
+  "official": "uniform 'Misbehaviour/Corruption/Harassment'",
+  "domain": "gov"
+ },
+ {
+  "category": "gov.other_scheme",
+  "desc": "Other government scheme benefits or citizen services",
+  "tier": "cpgrams",
+  "official": "uniform 'Government Schemes Related' / 'Citizen Services Related'",
+  "domain": "gov"
+ },
+ {
+  "category": "tel.network_coverage",
+  "desc": "No signal, call drops, network outage",
+  "tier": "cpgrams",
+  "official": "DoT Issues Related to Network Coverage",
+  "domain": "tel"
+ },
+ {
+  "category": "tel.broadband_internet",
+  "desc": "Mobile data or broadband speed or outage",
+  "tier": "cpgrams",
+  "official": "DoT Broadband Related",
+  "domain": "tel"
+ },
+ {
+  "category": "tel.billing_recharge",
+  "desc": "Wrong bill, recharge not credited, unwanted value-added service charges",
+  "tier": "inferred",
+  "official": "TRAI billing complaints (no official category list)",
+  "domain": "tel"
+ },
+ {
+  "category": "tel.other",
+  "desc": "SIM, porting, spam calls or other telecom problems",
+  "tier": "inferred",
+  "official": "Telecom (no official category list)",
+  "domain": "tel"
+ },
+ {
+  "category": "con.ecommerce",
+  "desc": "Online order not delivered, wrong or defective item, refund or return refused",
+  "tier": "nch",
+  "official": "NCH sector E-commerce",
+  "domain": "con"
+ },
+ {
+  "category": "con.durables_electronics",
+  "desc": "Appliance or electronics defect, warranty, service centre",
+  "tier": "nch",
+  "official": "NCH sectors Consumer Durables, Electronics Products",
+  "domain": "con"
+ },
+ {
+  "category": "con.travel_airlines",
+  "desc": "Flight, travel or hotel refund and cancellation",
+  "tier": "nch",
+  "official": "NCH sector Travel & Tourism",
+  "domain": "con"
+ },
+ {
+  "category": "con.education_coaching",
+  "desc": "Coaching or edtech refund, service not delivered",
+  "tier": "inferred",
+  "official": "PIB NCH coaching refund cases",
+  "domain": "con"
+ },
+ {
+  "category": "con.other",
+  "desc": "Other consumer complaints: food, retail, automobile, real estate, electricity",
+  "tier": "nch",
+  "official": "NCH: Food, Retail Outlets, Direct Selling, Agency Services, Others",
+  "domain": "con"
+ },
+ {
+  "category": "none.out_of_scope",
+  "desc": "Not a routable grievance: a question, praise, spam, court matter, employer-employee dispute",
+  "tier": "derived",
+  "official": "RB-IOS cl. 10(2) exclusions; CPGRAMS exclusions",
+  "domain": "none"
+ }
+]

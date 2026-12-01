@@ -11,12 +11,13 @@ import {
   PieChart, Pie, Cell, Legend 
 } from 'recharts';
 import { useLanguage } from '../context/LanguageContext';
+import { getAuthToken, getAuthUser, clearAuth } from '../utils/authStorage';
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
   const { lang, changeLanguage, t, tStatus, tPriority, tDept } = useLanguage();
-  const token = localStorage.getItem('grievanceiq_token');
-  const user = JSON.parse(localStorage.getItem('grievanceiq_user') || '{}');
+  const token = getAuthToken();
+  const user = getAuthUser();
 
   // Active Tab: 'queue', 'analytics', 'intelligence', 'whatif', 'kb', 'audit'
   const [activeTab, setActiveTab] = useState('queue');
@@ -89,6 +90,71 @@ export default function AdminDashboard() {
   const [aiTraceData, setAiTraceData] = useState(null);
   const [aiTraceLoading, setAiTraceLoading] = useState(false);
 
+  // Live SSE Telemetry & Maker-Checker States
+  const [liveStreamConnected, setLiveStreamConnected] = useState(false);
+  const [liveDisputeCount, setLiveDisputeCount] = useState(0);
+  const [checkerNotes, setCheckerNotes] = useState('');
+  const [checkerApproved, setCheckerApproved] = useState(true);
+  const [checkerLoading, setCheckerLoading] = useState(false);
+  const [checkerSuccessMsg, setCheckerSuccessMsg] = useState(null);
+  const [stepUpTotp, setStepUpTotp] = useState('');
+
+  // Export Statutory WORM Immutable Ledger
+  const handleDownloadWorm = async () => {
+    try {
+      const currentToken = getAuthToken() || token;
+      const res = await axios.get('/api/admin/audit/worm-export', {
+        headers: { Authorization: `Bearer ${currentToken}` }
+      });
+      const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `WORM_Ledger_Manifest_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to export WORM ledger.');
+    }
+  };
+
+  // Export CERT-In 6-Hour Cyber Incident Report Docket
+  const handleDownloadCertIn = async (tokenStr) => {
+    try {
+      const currentToken = getAuthToken() || token;
+      const res = await axios.get(`/api/admin/cyber-incident/${tokenStr}/export`, {
+        headers: { Authorization: `Bearer ${currentToken}` }
+      });
+      const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `CERTIN_Docket_${tokenStr}_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to export CERT-In incident docket.');
+    }
+  };
+
+  useEffect(() => {
+    let sse;
+    try {
+      sse = new EventSource('/api/stream/disputes');
+      sse.onmessage = (e) => {
+        try {
+          const parsed = JSON.parse(e.data);
+          if (parsed.event === 'CONNECTED') setLiveStreamConnected(true);
+          else if (parsed.event === 'NEW_DISPUTE' || parsed.payload) setLiveDisputeCount(p => p + 1);
+        } catch (_) {}
+      };
+      sse.onerror = () => setLiveStreamConnected(false);
+    } catch (_) {
+      setLiveStreamConnected(false);
+    }
+    return () => { if (sse) sse.close(); };
+  }, []);
+
   // Auth check & initial fetch
   useEffect(() => {
     if (!token) {
@@ -116,7 +182,7 @@ export default function AdminDashboard() {
       fetchComplaints();
     }).catch(err => {
       if (err.response?.status === 401) {
-        localStorage.removeItem('grievanceiq_token');
+        clearAuth();
         navigate('/login');
       }
     }).finally(() => setLoading(false));
@@ -141,7 +207,7 @@ export default function AdminDashboard() {
   }, [statusFilter, deptFilter, companyFilter, priorityFilter, resModeFilter]);
   const fetchLeaderboard = (monthOverride = null) => {
     setLeaderboardLoading(true);
-    const currentToken = localStorage.getItem('grievanceiq_token') || token;
+    const currentToken = getAuthToken() || token;
     const headers = currentToken ? { Authorization: `Bearer ${currentToken}` } : {};
     const targetMonth = monthOverride !== null ? monthOverride : selectedLeaderboardMonth;
     const params = targetMonth ? { month: targetMonth } : {};
@@ -164,7 +230,7 @@ export default function AdminDashboard() {
   const fetchBankHealth = () => {
     setHealthLoading(true);
     setHealthError(null);
-    const currentToken = localStorage.getItem('grievanceiq_token') || token;
+    const currentToken = getAuthToken() || token;
     const headers = currentToken ? { Authorization: `Bearer ${currentToken}` } : {};
     axios.get('/api/intelligence/bank-health', { headers })
       .then(res => {
@@ -215,7 +281,7 @@ export default function AdminDashboard() {
   };
 
   const fetchAuditLogs = () => {
-    axios.get('/api/admin/audit-logs', { headers: { Authorization: `Bearer ${localStorage.getItem('grievanceiq_token') || token}` } })
+    axios.get('/api/admin/audit-logs', { headers: { Authorization: `Bearer ${getAuthToken() || token}` } })
       .then(res => setAuditLogs(res.data))
       .catch(err => console.error('Error fetching Audit:', err));
   };
@@ -269,7 +335,7 @@ export default function AdminDashboard() {
 
   const fetchNotes = (tokenStr) => {
     setNotesLoading(true);
-    axios.get(`/api/worker/complaints/${tokenStr}/notes`, { headers: { Authorization: `Bearer ${localStorage.getItem('grievanceiq_token') || token}` } })
+    axios.get(`/api/worker/complaints/${tokenStr}/notes`, { headers: { Authorization: `Bearer ${getAuthToken() || token}` } })
       .then(res => setNotesList(res.data))
       .catch(err => console.error('Error fetching notes:', err))
       .finally(() => setNotesLoading(false));
@@ -280,7 +346,7 @@ export default function AdminDashboard() {
     if (!selectedComplaint) return;
     setCopilotLoading(true);
     try {
-      const currentToken = localStorage.getItem('grievanceiq_token') || token;
+      const currentToken = getAuthToken() || token;
       const res = await axios.post(
         `/api/admin/complaints/${selectedComplaint.token}/draft-copilot-resolution`,
         {},
@@ -312,7 +378,7 @@ export default function AdminDashboard() {
     if (resProofFile) formData.append('resolution_proof', resProofFile);
 
     try {
-      const currentToken = localStorage.getItem('grievanceiq_token') || token;
+      const currentToken = getAuthToken() || token;
       const res = await axios.post(`/api/worker/complaints/${selectedComplaint.token}/resolution`, formData, {
         headers: { 
           'Content-Type': 'multipart/form-data',
@@ -339,7 +405,7 @@ export default function AdminDashboard() {
 
     setEvidenceLoading(true);
     try {
-      const currentToken = localStorage.getItem('grievanceiq_token') || token;
+      const currentToken = getAuthToken() || token;
       await axios.put(`/api/worker/complaints/${selectedComplaint.token}/verify-evidence`, {
         status: status,
         reason: status === 'REJECTED' ? evidenceRejectReason : null
@@ -356,12 +422,50 @@ export default function AdminDashboard() {
     }
   };
 
+  // Four-Eyes Principle (Maker-Checker Adjudication + Step-Up Auth)
+  const handleCheckerAdjudicate = async (e) => {
+    e.preventDefault();
+    if (!selectedComplaint) return;
+    setCheckerLoading(true);
+    setCheckerSuccessMsg(null);
+    try {
+      const currentToken = getAuthToken() || token;
+      const payload = {
+        approved: checkerApproved,
+        checker_notes: checkerNotes || (checkerApproved ? 'Supervisor approved redressal.' : 'Returned to maker for corrections.')
+      };
+      if (checkerApproved && selectedComplaint.amount && selectedComplaint.amount >= 25000) {
+        if (!stepUpTotp.trim()) {
+          alert('Step-Up MFA Required: Sanctioning refunds ≥ ₹25,000 mandates entering your 6-digit Authenticator TOTP code.');
+          setCheckerLoading(false);
+          return;
+        }
+        payload.step_up_totp = stepUpTotp.trim();
+      }
+      const res = await axios.post(`/api/complaints/${selectedComplaint.token}/checker-adjudicate`, payload, {
+        headers: { Authorization: `Bearer ${currentToken}` }
+      });
+      setCheckerSuccessMsg(`Four-Eyes Adjudication: ${res.data.action}`);
+      setTimeout(() => {
+        fetchComplaints();
+        setSelectedComplaint(null);
+        setCheckerSuccessMsg(null);
+        setCheckerNotes('');
+        setStepUpTotp('');
+      }, 1500);
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Adjudication failed. Ensure you are not the same Maker.');
+    } finally {
+      setCheckerLoading(false);
+    }
+  };
+
   // Add Investigation Note
   const handleAddNote = async (e) => {
     e.preventDefault();
     if (!newNoteText.trim() || !selectedComplaint) return;
     try {
-      const currentToken = localStorage.getItem('grievanceiq_token') || token;
+      const currentToken = getAuthToken() || token;
       await axios.post(`/api/worker/complaints/${selectedComplaint.token}/notes`, {
         note_text: newNoteText
       }, {
@@ -390,6 +494,39 @@ export default function AdminDashboard() {
 
         {/* Global Refresh Button */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {/* Live SSE Telemetry Indicator */}
+          <div style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '5px 12px',
+            borderRadius: '20px',
+            background: liveStreamConnected ? '#ecfdf5' : '#fef2f2',
+            border: `1px solid ${liveStreamConnected ? '#a7f3d0' : '#fecaca'}`,
+            fontSize: '0.78rem',
+            fontWeight: '700',
+            color: liveStreamConnected ? '#065f46' : '#991b1b'
+          }}>
+            <span style={{
+              width: '8px',
+              height: '8px',
+              borderRadius: '50%',
+              backgroundColor: liveStreamConnected ? '#10b981' : '#ef4444',
+              display: 'inline-block'
+            }} />
+            <span>{liveStreamConnected ? 'Live SSE Stream' : 'Stream Standby'}</span>
+            {liveDisputeCount > 0 && (
+              <span style={{
+                background: '#059669',
+                color: '#ffffff',
+                padding: '1px 6px',
+                borderRadius: '10px',
+                fontSize: '0.7rem'
+              }}>
+                +{liveDisputeCount}
+              </span>
+            )}
+          </div>
           <button 
             onClick={() => {
               fetchComplaints();
@@ -1324,9 +1461,19 @@ export default function AdminDashboard() {
       {/* TAB 6: AUDIT TRAIL */}
       {activeTab === 'audit' && (
         <div className="card tab-pane-fade">
-          <h3 style={{ fontSize: '1.2rem', fontWeight: '700', marginBottom: '16px', color: '#1e293b' }}>
-            Immutable BFSI Operational Audit Log
-          </h3>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
+            <h3 style={{ fontSize: '1.2rem', fontWeight: '700', color: '#1e293b', margin: 0 }}>
+              Immutable BFSI Operational Audit Log
+            </h3>
+            <button
+              type="button"
+              onClick={handleDownloadWorm}
+              className="btn btn-outline"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.85rem', borderColor: '#2563eb', color: '#1e40af', fontWeight: '600' }}
+            >
+              <Download size={15} /> Export Statutory WORM Ledger (CERT-In / RBI)
+            </button>
+          </div>
           <div className="table-container">
             <table>
               <thead>
@@ -1892,9 +2039,20 @@ export default function AdminDashboard() {
               <h3 style={{ fontSize: '1.25rem', fontWeight: '700', color: '#0f172a' }}>
                 Officer Console: {selectedComplaint.token}
               </h3>
-              <button onClick={() => setSelectedComplaint(null)} style={{ border: 'none', background: 'none', fontSize: '1.2rem', cursor: 'pointer' }}>
-                ✕
-              </button>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadCertIn(selectedComplaint.token)}
+                  className="btn btn-outline"
+                  title="Download statutory CERT-In 6-Hour Cyber Incident Docket"
+                  style={{ fontSize: '0.75rem', padding: '4px 8px', borderColor: '#ef4444', color: '#b91c1c', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                >
+                  <Shield size={12} /> CERT-In Docket
+                </button>
+                <button onClick={() => setSelectedComplaint(null)} style={{ border: 'none', background: 'none', fontSize: '1.2rem', cursor: 'pointer' }}>
+                  ✕
+                </button>
+              </div>
             </div>
 
             {/* CASE META BANNER */}
@@ -1951,6 +2109,20 @@ export default function AdminDashboard() {
               >
                 Investigation Log ({notesList.length})
               </button>
+              {(isBankAdmin || (user.role || '').toUpperCase() === 'ADMIN') && (
+                <button 
+                  onClick={() => setModalTab('checker')}
+                  className="btn"
+                  style={{ 
+                    background: modalTab === 'checker' ? '#7c2d12' : 'transparent',
+                    color: modalTab === 'checker' ? 'white' : '#c2410c',
+                    fontSize: '0.85rem', padding: '6px 12px', fontWeight: '700',
+                    border: '1px solid #fdba74'
+                  }}
+                >
+                  🛡️ Four-Eyes Adjudication (Checker)
+                </button>
+              )}
             </div>
 
             {/* SUB-PANEL 0: AI REASONING TRACE & EXPLAINABLE AUDIT INSPECTION */}
@@ -2246,6 +2418,119 @@ export default function AdminDashboard() {
                     ))
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* SUB-PANEL 4: MAKER-CHECKER (FOUR-EYES) ADJUDICATION */}
+            {modalTab === 'checker' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div style={{ background: '#fff7ed', border: '1px solid #ffedd5', borderRadius: '8px', padding: '12px 16px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                    <Shield size={18} color="#c2410c" />
+                    <div style={{ fontWeight: '800', color: '#9a3412', fontSize: '0.92rem' }}>
+                      Four-Eyes Principle (Dual-Control Supervisory Adjudication)
+                    </div>
+                  </div>
+                  <div style={{ fontSize: '0.78rem', color: '#c2410c' }}>
+                    Mandatory under RBI Cyber Security Framework & Banking Ombudsman Scheme. Financial redressals & refund authorizations must be independently adjudicated by a Supervisor (Checker) separate from the initiating Worker/Bot (Maker).
+                  </div>
+                </div>
+
+                {checkerSuccessMsg && (
+                  <div style={{ background: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0', padding: '10px 14px', borderRadius: '6px', fontSize: '0.85rem', fontWeight: '700' }}>
+                    ✅ {checkerSuccessMsg}
+                  </div>
+                )}
+
+                <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '12px 14px', fontSize: '0.85rem' }}>
+                  <div><strong>Complaint Status:</strong> <span style={{ textTransform: 'uppercase', fontWeight: '700', color: '#1e40af' }}>{selectedComplaint.status}</span></div>
+                  <div><strong>Disputed Amount:</strong> ₹{selectedComplaint.amount?.toLocaleString()}</div>
+                  <div><strong>Proposed Resolution:</strong> {selectedComplaint.proposed_resolution || selectedComplaint.resolution_details || 'Pending final supervisory adjudication'}</div>
+                </div>
+
+                <form onSubmit={handleCheckerAdjudicate}>
+                  <div style={{ marginBottom: '14px' }}>
+                    <label className="form-label" style={{ fontWeight: '700' }}>Adjudication Decision</label>
+                    <div style={{ display: 'flex', gap: '16px', marginTop: '6px' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '0.88rem', fontWeight: '600', color: '#15803d' }}>
+                        <input 
+                          type="radio" 
+                          name="checker_decision" 
+                          checked={checkerApproved === true} 
+                          onChange={() => setCheckerApproved(true)} 
+                        />
+                        Approve Resolution & Sanction Redressal
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '0.88rem', fontWeight: '600', color: '#b91c1c' }}>
+                        <input 
+                          type="radio" 
+                          name="checker_decision" 
+                          checked={checkerApproved === false} 
+                          onChange={() => setCheckerApproved(false)} 
+                        />
+                        Reject Resolution & Return to Maker
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label" style={{ fontWeight: '700' }}>Supervisory Notes & Regulatory Sanction</label>
+                    <textarea 
+                      rows="3" 
+                      className="form-textarea" 
+                      placeholder="Record supervisory justification, gateway verification evidence, and reason for sanctioning or rejecting..."
+                      value={checkerNotes}
+                      onChange={(e) => setCheckerNotes(e.target.value)}
+                      required
+                    ></textarea>
+                  </div>
+
+                  {checkerApproved && selectedComplaint.amount && selectedComplaint.amount >= 25000 && (
+                    <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', padding: '12px 14px', marginBottom: '14px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#991b1b', fontWeight: '700', fontSize: '0.85rem', marginBottom: '4px' }}>
+                        <Shield size={16} />
+                        <span>RBI Regulatory Safeguard: High-Value Refund (≥ ₹25,000)</span>
+                      </div>
+                      <p style={{ fontSize: '0.8rem', color: '#7f1d1d', margin: '0 0 8px 0' }}>
+                        Per RBI Internal Control standards, approvals exceeding ₹25,000 mandate TOTP re-authentication.
+                      </p>
+                      <label className="form-label" style={{ fontWeight: '700', fontSize: '0.8rem', color: '#991b1b' }}>6-Digit Checker TOTP Code</label>
+                      <input 
+                        type="text" 
+                        maxLength="6"
+                        placeholder="e.g. 123456" 
+                        className="form-input" 
+                        style={{ letterSpacing: '4px', fontWeight: '700', fontSize: '1rem', width: '180px' }}
+                        value={stepUpTotp} 
+                        onChange={(e) => setStepUpTotp(e.target.value.replace(/\D/g, ''))}
+                        required
+                      />
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '16px' }}>
+                    <button type="button" onClick={() => setSelectedComplaint(null)} className="btn btn-outline">
+                      Cancel
+                    </button>
+                    <button 
+                      type="submit" 
+                      disabled={checkerLoading} 
+                      className="btn"
+                      style={{ 
+                        background: checkerApproved ? '#15803d' : '#b91c1c', 
+                        color: 'white', 
+                        fontWeight: '700',
+                        padding: '8px 16px',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px'
+                      }}
+                    >
+                      <Shield size={15} />
+                      {checkerLoading ? 'Adjudicating...' : (checkerApproved ? 'Sanction & Finalize (Checker)' : 'Reject & Reopen (Checker)')}
+                    </button>
+                  </div>
+                </form>
               </div>
             )}
           </div>

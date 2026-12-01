@@ -295,6 +295,27 @@ export default function TrackComplaint() {
                     SLA: {complaint.sla.formatted_remaining}
                   </div>
                 )}
+
+                {complaint.statutory_compensation?.amount_inr > 0 && (
+                  <div style={{
+                    marginTop: '8px',
+                    background: '#fffbeb',
+                    border: '1px solid #f59e0b',
+                    borderRadius: '6px',
+                    padding: '6px 10px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontSize: '0.8rem',
+                    color: '#92400e',
+                    textAlign: 'left'
+                  }}>
+                    <AlertTriangle size={15} color="#d97706" style={{ flexShrink: 0 }} />
+                    <span>
+                      <strong>₹{complaint.statutory_compensation.amount_inr}</strong> RBI Delay Compensation Accrued ({complaint.statutory_compensation.days_delayed}d × ₹100/day) · <a href={complaint.statutory_compensation.circular_url} target="_blank" rel="noreferrer" style={{ color: '#b45309', textDecoration: 'underline' }}>RBI Circular ↗</a>
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 

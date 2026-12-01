@@ -17,36 +17,39 @@ from report_builder.style_utils import (
 
 def build_front_matter(doc, logo_path):
     # =========================================================================
-    # 1. TITLE PAGE
+    # 1. TITLE PAGE (COLLEGE HEADING AT TOP, FOLLOWED BY TOPIC NAME)
     # =========================================================================
-    add_p(doc, "A MINI PROJECT REPORT ON", align=WD_ALIGN_PARAGRAPH.CENTER, space_before=10, space_after=12, bold=True, size=13, color=COLOR_MUTED)
-    add_p(doc, "GrievanceIQ: Autonomous Banking Grievance Redressal and Predictive Operational Intelligence Platform",
-          align=WD_ALIGN_PARAGRAPH.CENTER, space_before=6, space_after=18, bold=True, size=18, color=COLOR_PRIMARY)
-    
-    add_p(doc, "submitted in partial fulfillment of the requirement\nfor the award of the Degree of",
-          align=WD_ALIGN_PARAGRAPH.CENTER, space_before=4, space_after=10, italic=True, size=11)
-    
-    add_p(doc, "Bachelor of Technology\nin\nComputer Engineering",
-          align=WD_ALIGN_PARAGRAPH.CENTER, space_before=4, space_after=18, bold=True, size=13, color=COLOR_SECONDARY)
-    
-    add_p(doc, "by", align=WD_ALIGN_PARAGRAPH.CENTER, space_before=0, space_after=8, italic=True, size=11)
-    
-    add_p(doc, "VEDANT PATIL   (UID: 2024300170)\nASHMIT PATIL   (UID: 2024300168)\nMAYURI TARDE   (UID: 2024300258)",
-          align=WD_ALIGN_PARAGRAPH.CENTER, space_before=2, space_after=8, bold=True, size=12, color=COLOR_PRIMARY)
-    add_p(doc, "Class: T.E. Computer Engineering       Division: C & D",
-          align=WD_ALIGN_PARAGRAPH.CENTER, space_before=0, space_after=16, size=11, color=COLOR_MUTED)
-    
-    add_p(doc, "under the guidance of", align=WD_ALIGN_PARAGRAPH.CENTER, space_before=0, space_after=4, italic=True, size=11)
-    add_p(doc, "DR. RUPALI SAWANT", align=WD_ALIGN_PARAGRAPH.CENTER, space_before=0, space_after=16, bold=True, size=13, color=COLOR_PRIMARY)
+    add_p(doc, "BHARATIYA VIDYA BHAVAN'S\nSARDAR PATEL INSTITUTE OF TECHNOLOGY\n(Autonomous Institute Affiliated to University of Mumbai)\nDEPARTMENT OF COMPUTER ENGINEERING\nMUNSHI NAGAR, ANDHERI (WEST), MUMBAI - 400 058",
+          align=WD_ALIGN_PARAGRAPH.CENTER, space_before=0, space_after=10, bold=True, size=11.5, color=COLOR_PRIMARY)
     
     if os.path.exists(logo_path):
         p_logo = doc.add_paragraph()
         p_logo.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p_logo.paragraph_format.space_before = Pt(4)
-        p_logo.paragraph_format.space_after = Pt(14)
-        p_logo.add_run().add_picture(logo_path, width=Inches(1.5))
+        p_logo.paragraph_format.space_before = Pt(2)
+        p_logo.paragraph_format.space_after = Pt(10)
+        p_logo.add_run().add_picture(logo_path, width=Inches(1.4))
         
-    add_p(doc, "Department of Computer Engineering\nBharatiya Vidya Bhavan's\nSardar Patel Institute of Technology\n(Autonomous Institute Affiliated to University of Mumbai)\nMunshi Nagar, Andheri-West, Mumbai-400058\nUniversity of Mumbai\nAcademic Year: 2026-2027",
+    add_p(doc, "A MINI PROJECT REPORT ON", align=WD_ALIGN_PARAGRAPH.CENTER, space_before=4, space_after=8, bold=True, size=12, color=COLOR_MUTED)
+    add_p(doc, "Topic Name: Dual-Model NLP System for Automated Customer Grievance Triage, Ticketing, and Urgency Routing",
+          align=WD_ALIGN_PARAGRAPH.CENTER, space_before=4, space_after=14, bold=True, size=15, color=COLOR_PRIMARY)
+    
+    add_p(doc, "submitted in partial fulfillment of the requirement\nfor the award of the Degree of",
+          align=WD_ALIGN_PARAGRAPH.CENTER, space_before=2, space_after=6, italic=True, size=10.5)
+    
+    add_p(doc, "Bachelor of Technology\nin\nComputer Engineering",
+          align=WD_ALIGN_PARAGRAPH.CENTER, space_before=2, space_after=12, bold=True, size=12.5, color=COLOR_SECONDARY)
+    
+    add_p(doc, "by", align=WD_ALIGN_PARAGRAPH.CENTER, space_before=0, space_after=6, italic=True, size=10.5)
+    
+    add_p(doc, "VEDANT PATIL   (UID: 2024300170)\nASHMIT PATIL   (UID: 2024300168)\nMAYURI TARDE   (UID: 2024300258)",
+          align=WD_ALIGN_PARAGRAPH.CENTER, space_before=2, space_after=6, bold=True, size=11.5, color=COLOR_PRIMARY)
+    add_p(doc, "Class: T.E. Computer Engineering       Division: C & D",
+          align=WD_ALIGN_PARAGRAPH.CENTER, space_before=0, space_after=12, size=10.5, color=COLOR_MUTED)
+    
+    add_p(doc, "under the guidance of", align=WD_ALIGN_PARAGRAPH.CENTER, space_before=0, space_after=4, italic=True, size=10.5)
+    add_p(doc, "DR. RUPALI SAWANT", align=WD_ALIGN_PARAGRAPH.CENTER, space_before=0, space_after=12, bold=True, size=12, color=COLOR_PRIMARY)
+    
+    add_p(doc, "Academic Year: 2026-2027",
           align=WD_ALIGN_PARAGRAPH.CENTER, space_before=4, space_after=0, bold=True, size=11, color=COLOR_SECONDARY)
     
     doc.add_page_break()
@@ -66,8 +69,8 @@ def build_front_matter(doc, logo_path):
     add_p(doc, "Approval Certificate", align=WD_ALIGN_PARAGRAPH.CENTER, space_before=6, space_after=16, bold=True, size=16, color=COLOR_PRIMARY)
     
     cert_text = (
-        "This is to certify that the Project entitled \"GrievanceIQ: Autonomous Banking Grievance "
-        "Redressal and Predictive Operational Intelligence Platform\" submitted by Vedant Patil (UID: 2024300170), "
+        "This is to certify that the Project entitled \"Dual-Model NLP System for Automated Customer Grievance "
+        "Triage, Ticketing, and Urgency Routing\" submitted by Vedant Patil (UID: 2024300170), "
         "Ashmit Patil (UID: 2024300168), and Mayuri Tarde (UID: 2024300258) is approved for the partial fulfillment "
         "of Mini Project / Bachelor of Technology in Computer Engineering (T.E. Computer Engineering, Divisions C & D) "
         "towards obtaining the Degree of Bachelor of Technology in Computer Engineering from University of Mumbai "
@@ -111,8 +114,8 @@ def build_front_matter(doc, logo_path):
     add_p(doc, "Declaration", align=WD_ALIGN_PARAGRAPH.CENTER, space_before=14, space_after=20, bold=True, size=16, color=COLOR_PRIMARY)
     
     decl_text = (
-        "We wish to state that the work embodied in this project titled \"GrievanceIQ: Autonomous Banking Grievance "
-        "Redressal and Predictive Operational Intelligence Platform\" forms our own contribution to the work carried "
+        "We wish to state that the work embodied in this project titled \"Dual-Model NLP System for Automated Customer "
+        "Grievance Triage, Ticketing, and Urgency Routing\" forms our own contribution to the work carried "
         "out under the guidance of Dr. Rupali Sawant at the Sardar Patel Institute of Technology, Department of "
         "Computer Engineering, during the academic year 2026-2027. We declare that this written submission represents "
         "our ideas in our own words and where others' ideas or words have been included, we have adequately cited and "
@@ -196,7 +199,7 @@ def build_front_matter(doc, logo_path):
         "tools to forecast queue congestion, predict Service Level Agreement (SLA) breaches, or dynamically balance frontline officer workloads."
     )
     p_abs2 = (
-        "GrievanceIQ (Autonomous Banking Grievance Redressal and Predictive Operational Intelligence Platform) addresses these challenges "
+        "GrievanceIQ (Dual-Model NLP System for Automated Customer Grievance Triage, Ticketing, and Urgency Routing) addresses these challenges "
         "through an end-to-end, privacy-hardened, and mathematically grounded architecture. The system introduces an ingestion-level "
         "regex sanitization pipeline that enforces case-insensitive, zero-loss masking of payment cards, Aadhaar, and PAN identifiers "
         "prior to database persistence or logging. To dismantle linguistic barriers, GrievanceIQ embeds a browser-native streaming voice "

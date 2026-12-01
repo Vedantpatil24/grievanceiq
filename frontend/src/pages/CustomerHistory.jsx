@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { Link, useNavigate } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
+import { getAuthToken, getAuthUser, clearAuth } from '../utils/authStorage';
 import {
   FileText, Clock, CheckCircle2, AlertTriangle, Search, RefreshCw,
   Eye, ChevronDown, ChevronUp, Building2, ThumbsUp, ThumbsDown,
@@ -10,7 +11,7 @@ import {
 } from 'lucide-react';
 
 const getAuthHeaders = () => {
-  const token = localStorage.getItem('grievanceiq_token');
+  const token = getAuthToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
@@ -33,8 +34,8 @@ const PRIORITY_CONFIG = {
 export default function CustomerHistory() {
   const { t } = useLanguage();
   const navigate = useNavigate();
-  const authToken = localStorage.getItem('grievanceiq_token');
-  const user = JSON.parse(localStorage.getItem('grievanceiq_user') || '{}');
+  const authToken = getAuthToken();
+  const user = getAuthUser();
 
   const [complaints, setComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -57,7 +58,7 @@ export default function CustomerHistory() {
       .then(res => setComplaints(res.data))
       .catch(err => {
         if (err.response?.status === 401) {
-          localStorage.removeItem('grievanceiq_token');
+          clearAuth();
           navigate('/login');
         }
       })

@@ -5,14 +5,14 @@ import {
   History, Briefcase, Building2, Globe, Bell, X, ExternalLink, Info, CheckCircle2, AlertTriangle 
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { getAuthToken, getAuthUser, clearAuth } from '../utils/authStorage';
 
 export default function Navbar() {
   const { lang, changeLanguage, t } = useLanguage();
   const location = useLocation();
   const navigate = useNavigate();
-  const token = localStorage.getItem('grievanceiq_token');
-  const userStr = localStorage.getItem('grievanceiq_user');
-  const user = userStr ? JSON.parse(userStr) : null;
+  const token = getAuthToken();
+  const user = getAuthUser();
   const role = (user?.role || '').toUpperCase();
   const [notifCount, setNotifCount] = useState(0);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
@@ -88,8 +88,7 @@ export default function Navbar() {
   const isCustomer = role === 'CUSTOMER';
 
   const handleLogout = () => {
-    localStorage.removeItem('grievanceiq_token');
-    localStorage.removeItem('grievanceiq_user');
+    clearAuth();
     navigate('/login');
   };
 
