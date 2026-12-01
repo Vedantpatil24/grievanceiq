@@ -83,7 +83,7 @@ export default function Navbar() {
     }
   }, [activeToast]);
 
-  const isAdmin = role === 'ADMIN';
+  const isAdmin = role === 'ADMIN' || role === 'BANK_ADMIN';
   const isOfficer = role === 'OFFICER' || role === 'STAFF';
   const isCustomer = role === 'CUSTOMER';
 

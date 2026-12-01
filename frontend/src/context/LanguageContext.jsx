@@ -15,7 +15,7 @@ export const translations = {
     nav_sign_in: "Portal Sign In",
     nav_sign_out: "Sign Out",
     refresh: "Refresh",
-    footer_text: "GrievanceIQ © 2026 • Banking Grievance Redressal Management System • CFPB Consumer Protection & RBI Ombudsman Dataset",
+    footer_text: "GrievanceIQ © 2026 • Banking Grievance Redressal Management System • RBI Integrated Ombudsman (RB-IOS) Framework",
 
     // ─── Language Picker ─────────────────────────────────────────────────────
     lang_label: "Language / भाषा",
