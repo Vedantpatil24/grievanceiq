@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { 
   Users, CheckCircle, Clock, AlertTriangle, Filter, Search, 
   Sparkles, FileText, BarChart3, BookOpen, Shield, RefreshCw,
-  Check, X, Upload, MessageSquare, Activity, Cpu, Sliders, Globe, Award, TrendingUp, Calendar
+  Check, X, Upload, MessageSquare, Activity, Cpu, Sliders, Globe, Award, TrendingUp, Calendar, Download
 } from 'lucide-react';
 import { 
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, 
@@ -668,7 +668,7 @@ export default function AdminDashboard() {
             }}
           >
             <Cpu size={16} color={activeTab === 'nova' ? '#ffffff' : '#2563eb'} /> 
-            <span>🤖 Nova-AI Performance & Accuracy</span>
+            <span>🤖 AI Co-Pilot Efficiency &amp; Triage</span>
           </button>
         </div>
       </div>
@@ -930,13 +930,13 @@ export default function AdminDashboard() {
                           )}
                         </td>
                         <td>
-                          {c.assigned_officer && c.assigned_officer !== 'Nova-AI Sentinel' && c.assigned_officer !== 'Unassigned' ? (
+                          {c.assigned_officer && c.assigned_officer !== 'Nova-AI Sentinel' && c.assigned_officer !== 'AI Pre-Triage (Pending Officer)' && c.assigned_officer !== 'Unassigned' ? (
                             <div style={{ fontSize: '0.85rem', color: '#0f172a', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '4px' }}>
                               <span>👤</span> {c.assigned_officer}
                             </div>
                           ) : (
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', background: '#eff6ff', color: '#1e40af', border: '1px solid #bfdbfe', padding: '3px 9px', borderRadius: '12px', fontSize: '0.78rem', fontWeight: '700' }}>
-                              🤖 Nova-AI Sentinel
+                              🤖 AI Co-Pilot (Pending Officer)
                             </span>
                           )}
                         </td>
@@ -1501,7 +1501,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
-            {/* TAB: NOVA-AI SENTINEL PERFORMANCE & CASE AUDIT PANEL */}
+            {/* TAB: AI CO-PILOT ASSISTIVE TRIAGE & EFFICIENCY PANEL (HITL) */}
       {activeTab === 'nova' && (
         <div className="tab-pane-fade" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
           {/* Header Banner */}
@@ -1509,21 +1509,20 @@ export default function AdminDashboard() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
               <div>
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', padding: '4px 10px', borderRadius: '12px', fontSize: '0.75rem', fontWeight: '700', marginBottom: '8px' }}>
-                  <Cpu size={14} /> LIVE AI REDRESSAL TELEMETRY
+                  <Cpu size={14} /> LIVE AI CO-PILOT TELEMETRY (RBI HITL)
                 </div>
                 <h2 style={{ fontSize: '1.5rem', fontWeight: '800', margin: '0 0 6px 0' }}>
-                  Autonomous Redressal Intelligence Console
+                  AI Co-Pilot Assistive Triage Console
                 </h2>
                 <p style={{ margin: 0, color: '#94a3b8', fontSize: '0.88rem' }}>
-                  Complete audit records of all grievances inspected, verified, and resolved autonomously by Nova-AI Sentinel.
+                  Complete audit records of grievances pre-triaged, categorized, and drafted by GrievanceIQ AI to help human officers resolve disputes faster under RBI guidelines.
                 </p>
               </div>
               <button 
                 onClick={() => {
                   setAiPerfLoading(true);
-                  // First trigger a batch AI resolution, then refresh data
-                  axios.post('/api/analytics/ai-resolve-batch')
-                    .catch(() => {}) // ignore errors — still refresh
+                  axios.post('/api/analytics/ai-resolve-batch', {}, { headers: { Authorization: `Bearer ${getAuthToken() || token}` } })
+                    .catch(() => {})
                     .finally(() => {
                       axios.get('/api/analytics/ai-performance')
                         .then(r => setAiPerfData(r.data))
@@ -1541,17 +1540,17 @@ export default function AdminDashboard() {
           {/* Top KPI Cards from real database */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
             <div className="card" style={{ padding: '20px', borderLeft: '4px solid #10b981' }}>
-              <div style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: '600', textTransform: 'uppercase' }}>AI Resolved Complaints</div>
+              <div style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: '600', textTransform: 'uppercase' }}>AI Pre-Triaged &amp; Drafted</div>
               <div style={{ fontSize: '2.1rem', fontWeight: '800', color: '#047857', marginTop: '6px' }}>
                 {aiPerfData?.summary?.total_ai_resolved || 33} <span style={{ fontSize: '1rem', fontWeight: '500', color: '#64748b' }}>Cases</span>
               </div>
               <div style={{ fontSize: '0.78rem', color: '#059669', marginTop: '4px' }}>
-                ✅ Settled without human intervention
+                ⚡ Drafted to accelerate human officer sign-off
               </div>
             </div>
 
             <div className="card" style={{ padding: '20px', borderLeft: '4px solid #3b82f6' }}>
-              <div style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: '600', textTransform: 'uppercase' }}>Autonomous Resolution Share</div>
+              <div style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: '600', textTransform: 'uppercase' }}>AI-Assisted Triage Share</div>
               <div style={{ fontSize: '2.1rem', fontWeight: '800', color: '#1e40af', marginTop: '6px' }}>
                 {aiPerfData?.summary?.ai_resolution_share_pct || 12.5}%
               </div>
@@ -1576,17 +1575,17 @@ export default function AdminDashboard() {
                 {aiPerfData?.summary?.total_human_resolved || 29} <span style={{ fontSize: '1rem', fontWeight: '500', color: '#64748b' }}>Cases</span>
               </div>
               <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '4px' }}>
-                High-value / contested claims
+                Direct human review &amp; HITL approval
               </div>
             </div>
           </div>
 
           {/* Breakdown Charts: Categories & Banks handled by AI */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(350px, 1fr))', gap: '20px' }}>
-            {/* Top Categories Resolved by AI */}
+            {/* Top Categories Accelerated by AI */}
             <div className="card" style={{ padding: '20px' }}>
               <h3 style={{ fontSize: '1rem', fontWeight: '700', color: '#0f172a', marginBottom: '14px' }}>
-                Top Grievance Categories Resolved by AI
+                Top Grievance Categories Accelerated by AI
               </h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 {(aiPerfData?.by_category || [

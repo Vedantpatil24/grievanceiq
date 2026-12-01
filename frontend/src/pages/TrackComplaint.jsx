@@ -348,25 +348,25 @@ export default function TrackComplaint() {
                 <div style={{ flex: 1 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
                     <strong style={{ color: '#1e3a8a', fontSize: '0.95rem' }}>
-                      ⚡ Nova-AI Sentinel Autonomous Settlement Desk Active
+                      ⚡ AI Pre-Triage &amp; RBI Rule Assessment Active
                     </strong>
                     <span style={{ fontSize: '0.74rem', background: '#dbeafe', color: '#1e40af', border: '1px solid #93c5fd', padding: '2px 10px', borderRadius: '12px', fontWeight: '800' }}>
-                      Target SLA &lt; 30 Seconds
+                      Human-in-the-Loop (RBI HITL)
                     </span>
                   </div>
                   <p style={{ margin: '4px 0 0 0', fontSize: '0.84rem', color: '#334155', lineHeight: '1.4' }}>
-                    Assigned to <strong>Nova-AI Sentinel</strong>. System is reconciling dual inter-bank clearing switch ledgers and executing automated reversal protocols per RBI TAT mandates.
+                    GrievanceIQ AI is preparing a settlement brief per RBI TAT mandates to assist your assigned bank officer with faster resolution.
                   </p>
                 </div>
               </div>
             )}
 
-            {/* ── AUTONOMOUS SETTLEMENT CELEBRATION BANNER ── */}
-            {(resolvedCelebration || complaint.status === 'resolved') && (
+            {/* ── HITL DRAFT / SETTLEMENT BANNER ── */}
+            {(resolvedCelebration || complaint.status === 'resolved' || complaint.status === 'resolution_proposed') && (
               <div style={{
                 marginTop: '16px',
-                background: '#dcfce7',
-                border: '2px solid #22c55e',
+                background: complaint.status === 'resolved' ? '#dcfce7' : '#eff6ff',
+                border: complaint.status === 'resolved' ? '2px solid #22c55e' : '2px solid #3b82f6',
                 borderRadius: '10px',
                 padding: '16px 20px',
                 display: 'flex',
@@ -378,7 +378,7 @@ export default function TrackComplaint() {
                   width: '38px',
                   height: '38px',
                   borderRadius: '50%',
-                  background: '#16a34a',
+                  background: complaint.status === 'resolved' ? '#16a34a' : '#2563eb',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -388,11 +388,15 @@ export default function TrackComplaint() {
                   <CheckCircle2 size={24} />
                 </div>
                 <div style={{ flex: 1 }}>
-                  <h4 style={{ margin: 0, color: '#14532d', fontSize: '1.02rem', fontWeight: '800' }}>
-                    🎉 Grievance Autonomously Resolved by Nova-AI Sentinel in &lt; 30 Seconds!
+                  <h4 style={{ margin: 0, color: complaint.status === 'resolved' ? '#14532d' : '#1e3a8a', fontSize: '1.02rem', fontWeight: '800' }}>
+                    {complaint.status === 'resolved'
+                      ? '✅ Grievance Approved & Resolved (Human-in-the-Loop Verified)'
+                      : '🛡️ AI Pre-Triage Brief Ready — Pending Human Officer Sign-Off'}
                   </h4>
-                  <p style={{ margin: '4px 0 0 0', fontSize: '0.84rem', color: '#166534', lineHeight: '1.4' }}>
-                    Dual inter-bank clearing switch ledgers reconciled with 100% precision. Reversal protocol confirmed and statutory settlement memorandum issued below.
+                  <p style={{ margin: '4px 0 0 0', fontSize: '0.84rem', color: complaint.status === 'resolved' ? '#166534' : '#334155', lineHeight: '1.4' }}>
+                    {complaint.status === 'resolved'
+                      ? 'Verified and authorized by Bank Grievance Officer / Checker under RBI Internal Control standards.'
+                      : 'Per RBI Human-in-the-Loop guidelines, AI cannot close financial disputes alone. Your drafted brief is queued with a bank officer for final approval.'}
                   </p>
                 </div>
               </div>

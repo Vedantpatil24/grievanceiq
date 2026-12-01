@@ -49,9 +49,10 @@ node_modules/
 frontend/dist/
 frontend/.next/
 
-# ── ML Models (large binary — store in Git LFS or S3) ──────────────────────
+# ── ML Models (exclude huge weights, keep trained joblib models ~12MB) ────────
 *.pkl
 *.joblib
+!Python_codes/*.joblib
 *.h5
 *.bin
 *.safetensors

@@ -28,6 +28,7 @@ export default function Login() {
   const [preAuthToken, setPreAuthToken] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [mfaUser, setMfaUser] = useState(null);
+  const [demoTotp, setDemoTotp] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
@@ -67,6 +68,7 @@ export default function Login() {
         setMfaStep(true);
         setPreAuthToken(res.data.pre_auth_token);
         setMfaUser(res.data.user);
+        setDemoTotp(res.data.demo_totp || '');
         setErrorMsg(null);
         return;
       }
@@ -396,24 +398,14 @@ export default function Login() {
                   autoFocus
                 />
               </div>
-              <div style={{ marginTop: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
-                <span style={{ fontSize: '0.72rem', color: '#64748b' }}>Emergency Demo Key:</span>
-                {mfaUser?.email?.includes('sbi') && (
-                  <button type="button" onClick={() => setTotpCode('SBI-SEC-01')} style={{ fontSize: '0.72rem', color: '#2563eb', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '2px 8px', cursor: 'pointer', fontWeight: '600' }}>
-                    Auto-fill SBI-SEC-01
+              {demoTotp && (
+                <div style={{ marginTop: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
+                  <span style={{ fontSize: '0.72rem', color: '#64748b' }}>Demo TOTP Code:</span>
+                  <button type="button" onClick={() => setTotpCode(demoTotp)} style={{ fontSize: '0.72rem', color: '#065f46', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '12px', padding: '2px 8px', cursor: 'pointer', fontWeight: '700' }}>
+                    Use 6-Digit TOTP ({demoTotp})
                   </button>
-                )}
-                {mfaUser?.email?.includes('rbi') && (
-                  <button type="button" onClick={() => setTotpCode('RBI-SEC-01')} style={{ fontSize: '0.72rem', color: '#b45309', background: '#fef3c7', border: '1px solid #fde68a', borderRadius: '12px', padding: '2px 8px', cursor: 'pointer', fontWeight: '600' }}>
-                    Auto-fill RBI-SEC-01
-                  </button>
-                )}
-                {mfaUser?.email?.includes('hdfc') && (
-                  <button type="button" onClick={() => setTotpCode('HDF-SEC-01')} style={{ fontSize: '0.72rem', color: '#0369a1', background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: '12px', padding: '2px 8px', cursor: 'pointer', fontWeight: '600' }}>
-                    Auto-fill HDF-SEC-01
-                  </button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
 
             <button type="submit" style={btnPrimary} disabled={loading}>

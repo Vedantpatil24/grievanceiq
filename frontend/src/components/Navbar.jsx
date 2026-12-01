@@ -17,6 +17,29 @@ export default function Navbar() {
   const [notifCount, setNotifCount] = useState(0);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   const [notifications, setNotifications] = useState([]);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const profileKey = `grievanceiq_profile_${user?.user_id || user?.username || 'guest'}`;
+  const [profileInfo, setProfileInfo] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(`grievanceiq_profile_${user?.user_id || user?.username || 'guest'}`) || '{}');
+    } catch { return {}; }
+  });
+  const [profileSaved, setProfileSaved] = useState(false);
+
+  const calcAge = (dobStr) => {
+    if (!dobStr) return profileInfo.age || '—';
+    const d = new Date(dobStr);
+    if (isNaN(d)) return '—';
+    const diff = Date.now() - d.getTime();
+    return Math.max(0, Math.floor(diff / (365.25 * 24 * 60 * 60 * 1000)));
+  };
+
+  const handleSaveProfile = (e) => {
+    e.preventDefault();
+    sessionStorage.setItem(profileKey, JSON.stringify(profileInfo));
+    setProfileSaved(true);
+    setTimeout(() => setProfileSaved(false), 2000);
+  };
   
   // Floating Toast notification for real-time alerts
   const [activeToast, setActiveToast] = useState(null);
@@ -43,18 +66,18 @@ export default function Navbar() {
     let intervalId;
     const fetchNotifs = () => {
       if (token) {
-        const recipientType = role === 'ADMIN' ? 'admin' : (role === 'OFFICER' || role === 'STAFF') ? 'staff' : 'customer';
+        const recipientType = (role === 'ADMIN' || role === 'BANK_ADMIN') ? 'admin' : (role === 'OFFICER' || role === 'STAFF') ? 'staff' : 'customer';
         fetch(`/api/notifications?recipient_type=${recipientType}`)
           .then(r => r.json())
           .then(data => {
             if (Array.isArray(data)) {
               setNotifications(data.slice(0, 8));
-              setNotifCount(data.length);
+              setNotifCount(data.filter(n => !n.is_read).length);
 
               // Check if there is a new incoming notification to pop up as a Toast banner
               if (data.length > 0) {
                 const latest = data[0];
-                if (previousNotifIds.current.size > 0 && !previousNotifIds.current.has(latest.notification_id)) {
+                if (!latest.is_read && previousNotifIds.current.size > 0 && !previousNotifIds.current.has(latest.notification_id)) {
                   // Trigger interactive Popup Toast
                   setActiveToast(latest);
                 }
@@ -113,7 +136,7 @@ export default function Navbar() {
             <Building2 size={26} color="#c8a04a" />
             <span>Grievance<strong style={{ color: '#c8a04a' }}>IQ</strong></span>
           </Link>
-          <span style={{ fontSize: '0.72rem', background: '#1e3a8a', color: '#bfdbfe', padding: '2px 8px', borderRadius: '4px', marginLeft: '6px', fontWeight: '600' }}>
+          <span style={{ fontSize: '0.7rem', background: '#1e3a8a', color: '#bfdbfe', padding: '2px 8px', borderRadius: '4px', fontWeight: '600', whiteSpace: 'nowrap' }}>
             {isAdmin ? t('portal_admin') : isOfficer ? t('portal_officer') : t('portal_customer')}
           </span>
         </div>
@@ -179,7 +202,15 @@ export default function Navbar() {
           {token && (
             <div ref={notifMenuRef} style={{ position: 'relative', marginLeft: '8px' }}>
               <button 
-                onClick={() => setShowNotifMenu(!showNotifMenu)}
+                onClick={() => {
+                  const opening = !showNotifMenu;
+                  setShowNotifMenu(opening);
+                  if (opening && notifCount > 0) {
+                    setNotifCount(0);
+                    const recipientType = (role === 'ADMIN' || role === 'BANK_ADMIN') ? 'admin' : (role === 'OFFICER' || role === 'STAFF') ? 'staff' : 'customer';
+                    fetch(`/api/notifications/mark-read?recipient_type=${recipientType}`, { method: 'POST' }).catch(() => {});
+                  }
+                }}
                 style={{ 
                   background: showNotifMenu ? '#2563eb' : '#1e293b', 
                   border: '1px solid #334155', 
@@ -303,19 +334,29 @@ export default function Navbar() {
           )}
 
           {token ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: '10px', borderLeft: '1px solid #334155', paddingLeft: '14px' }}>
-              <div style={{ textAlign: 'right' }}>
-                <div style={{ fontSize: '0.85rem', color: '#f8fafc', fontWeight: '600' }}>
-                  {user?.full_name || user?.username}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginLeft: '6px', borderLeft: '1px solid #334155', paddingLeft: '10px', flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={() => setShowProfileModal(true)}
+                title="View / Edit Profile Info"
+                style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'transparent', border: 'none', padding: '2px 4px', borderRadius: '6px', cursor: 'pointer' }}
+              >
+                <div style={{ width: '30px', height: '30px', borderRadius: '50%', background: 'linear-gradient(135deg, #2563eb, #1e40af)', border: '1.5px solid #c8a04a', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: '800', flexShrink: 0 }}>
+                  {(user?.full_name || user?.username || 'U').slice(0, 2).toUpperCase()}
                 </div>
-                <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
-                  {user?.role}
+                <div style={{ textAlign: 'left', lineHeight: '1.2', whiteSpace: 'nowrap' }}>
+                  <div style={{ fontSize: '0.8rem', color: '#f8fafc', fontWeight: '600', maxWidth: '120px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {user?.full_name || user?.username}
+                  </div>
+                  <div style={{ fontSize: '0.68rem', color: '#94a3b8', textTransform: 'uppercase' }}>
+                    {user?.role}
+                  </div>
                 </div>
-              </div>
+              </button>
               <button 
                 onClick={handleLogout} 
                 className="btn btn-outline" 
-                style={{ padding: '6px 12px', fontSize: '0.8rem', color: '#f87171', borderColor: '#ef4444' }}
+                style={{ padding: '5px 10px', fontSize: '0.78rem', color: '#f87171', borderColor: '#ef4444', whiteSpace: 'nowrap' }}
               >
                 <LogOut size={13} /> {t('nav_sign_out')}
               </button>
@@ -329,6 +370,62 @@ export default function Navbar() {
           )}
         </div>
       </nav>
+
+      {/* USER PROFILE INFO MODAL */}
+      {showProfileModal && token && (
+        <div
+          onClick={() => setShowProfileModal(false)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.55)', zIndex: 10000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
+        >
+          <div onClick={e => e.stopPropagation()} style={{ background: '#fff', borderRadius: '12px', width: '100%', maxWidth: '420px', padding: '22px', boxShadow: '0 20px 50px rgba(0,0,0,0.25)', color: '#0f172a' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: '12px', marginBottom: '14px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div style={{ width: '40px', height: '40px', borderRadius: '50%', background: 'linear-gradient(135deg, #2563eb, #1e40af)', border: '2px solid #c8a04a', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '800' }}>
+                  {(user?.full_name || user?.username || 'U').slice(0, 2).toUpperCase()}
+                </div>
+                <div>
+                  <div style={{ fontWeight: '800', fontSize: '1rem' }}>{user?.full_name || user?.username}</div>
+                  <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{user?.email || user?.username} • {(user?.role || '').toUpperCase()}</div>
+                </div>
+              </div>
+              <button onClick={() => setShowProfileModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b' }}><X size={18} /></button>
+            </div>
+
+            <div style={{ fontSize: '0.78rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '10px 12px', marginBottom: '14px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+              <div><strong>User ID:</strong> #{user?.user_id || 'N/A'}</div>
+              <div><strong>Age:</strong> {calcAge(profileInfo.dob)}</div>
+              {user?.company_name && <div style={{ gridColumn: '1 / -1' }}><strong>Institution:</strong> {user.company_name}</div>}
+            </div>
+
+            <form onSubmit={handleSaveProfile} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div>
+                <label className="form-label" style={{ fontSize: '0.78rem' }}>Mobile Number</label>
+                <input type="tel" className="form-input" placeholder="+91 98XXXXXXXX" value={profileInfo.mobile || ''} onChange={e => setProfileInfo({ ...profileInfo, mobile: e.target.value })} />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div>
+                  <label className="form-label" style={{ fontSize: '0.78rem' }}>Date of Birth (DOB)</label>
+                  <input type="date" className="form-input" value={profileInfo.dob || ''} onChange={e => setProfileInfo({ ...profileInfo, dob: e.target.value })} />
+                </div>
+                <div>
+                  <label className="form-label" style={{ fontSize: '0.78rem' }}>Gender</label>
+                  <select className="form-select" value={profileInfo.gender || ''} onChange={e => setProfileInfo({ ...profileInfo, gender: e.target.value })}>
+                    <option value="">Select</option>
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+              </div>
+              {profileSaved && <div style={{ fontSize: '0.8rem', color: '#15803d', fontWeight: '600' }}>✅ Profile details saved for this session.</div>}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
+                <button type="button" onClick={() => setShowProfileModal(false)} className="btn btn-outline" style={{ padding: '6px 12px', fontSize: '0.82rem' }}>Close</button>
+                <button type="submit" className="btn btn-primary" style={{ padding: '6px 14px', fontSize: '0.82rem' }}>Save Info</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* FLOATING REAL-TIME NOTIFICATION POPUP TOAST (Auto-dismisses & Clickable) */}
       {activeToast && (

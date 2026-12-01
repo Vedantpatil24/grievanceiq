@@ -110,7 +110,7 @@ def _rate_check(key: str, max_calls: int, window_seconds: int):
 
 # Internal Modules
 from create_db import (
-    SessionLocal, Company, Department, Category, User, Complaint,
+    init_db, SessionLocal, ReadSessionLocal, Company, Department, Category, User, Complaint,
     KnowledgeBaseArticle, ComplaintMessage, Notification,
     AssignmentHistory, EscalationHistory, AuditLog, StatusHistory,
     Prediction, Feedback, Resolution, InvestigationNote, SimilarComplaint
@@ -200,9 +200,26 @@ app.mount("/uploads/samples", StaticFiles(directory=os.path.join(BASE_DIR, "uplo
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
-# DB Dependency
+# Ensure tables exist on fresh clone/deployment before serving requests
+init_db()
+with SessionLocal() as _boot_db:
+    if _boot_db.query(Company).count() == 0:
+        for _cname in ["State Bank of India (SBI)", "HDFC Bank", "ICICI Bank", "Axis Bank", "Punjab National Bank (PNB)", "Bank of Baroda"]:
+            _boot_db.add(Company(company_name=_cname))
+        for _dname in ["Card Disputes Team", "Loan Servicing Team", "Retail Banking Team", "Collections Compliance Team", "Credit Bureau Liaison Team"]:
+            _boot_db.add(Department(department_name=_dname))
+        _boot_db.commit()
+
+# DB Dependencies (Primary for writes/transactional reads; Read Replica for heavy analytics)
 def get_db():
     db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+def get_read_db():
+    db = ReadSessionLocal()
     try:
         yield db
     finally:
@@ -266,11 +283,15 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
             data={"sub": user.username, "scope": "mfa_pending"},
             expires_delta=timedelta(minutes=5)
         )
-        return {
+        mfa_resp = {
             "mfa_required": True,
             "pre_auth_token": pre_token,
+            "user": _user_dict(user),
             "message": "Two-factor authentication required."
         }
+        if ENVIRONMENT != "production" and user.mfa_secret:
+            mfa_resp["demo_totp"] = pyotp.TOTP(decrypt_mfa_secret(user.mfa_secret)).now()
+        return mfa_resp
 
     token = create_access_token(data={"sub": user.username, "role": user.role, "user_id": user.user_id, "company_id": user.company_id})
     return {
@@ -300,7 +321,11 @@ def verify_mfa_code(payload: MFAVerifyIn, db: Session = Depends(get_db)):
     totp = pyotp.TOTP(decrypt_mfa_secret(user.mfa_secret))
     is_valid = totp.verify(payload.totp_code, valid_window=1)
     if not is_valid and user.backup_codes:
-        stored_codes = [c.strip() for c in user.backup_codes.split(",") if c.strip()]
+        try:
+            parsed = json.loads(user.backup_codes)
+            stored_codes = [str(c).strip() for c in parsed] if isinstance(parsed, list) else []
+        except Exception:
+            stored_codes = [c.strip() for c in user.backup_codes.split(",") if c.strip()]
         hashed_input = hashlib.sha256(payload.totp_code.strip().encode()).hexdigest()
         if hashed_input in stored_codes or payload.totp_code.strip() in stored_codes:
             is_valid = True
@@ -576,17 +601,19 @@ def auto_resolve_complaint_core(token: str) -> bool:
         if not complaint:
             return False
         
-        # Only resolve if complaint is not terminal and has no human officer assigned
-        if complaint.status in ["resolved", "rejected"] or complaint.current_assigned_officer_id is not None:
+        # Only draft if complaint is not terminal/already proposed and has no human officer assigned
+        if complaint.status in ["resolved", "rejected", "resolution_proposed", "io_escalated"] or complaint.current_assigned_officer_id is not None:
             return False
         
         now = datetime.utcnow()
         old_status = complaint.status
-        complaint.status = "resolved"
+        # RBI Human-in-the-Loop (HITL) Mandate: AI drafts proposal only; human officer must sign off
+        complaint.status = "resolution_proposed"
         complaint.resolution_mode = "BOT"
-        complaint.resolved_at = now
-        complaint.can_reopen_until = now + timedelta(days=7)
         complaint.updated_at = now
+        assigned_officer = assign_optimal_officer(db=db, complaint=complaint, reason="AI Drafted Settlement — Pending Human Officer Sign-Off")
+        if assigned_officer:
+            complaint.current_assigned_officer_id = assigned_officer.user_id
         
         bank_name = complaint.company.company_name if complaint.company else "the Bank"
         service = complaint.service_type or "Banking Transaction"
@@ -597,33 +624,31 @@ def auto_resolve_complaint_core(token: str) -> bool:
         comp_rule = "Rs 100/day statutory compensation" if ("upi" in service.lower() or "atm" in service.lower()) else "Statutory redressal guarantee"
         
         complaint.resolution_notes = (
-            f"Dear Customer, your dispute regarding {service} ({ref_val}) of INR {amt_val:,.2f} at {bank_name} has been autonomously resolved by Nova-AI Sentinel.\n"
-            f"Findings: Inter-bank clearing ledgers reconciled. Dual core banking switch logs verified with zero discrepancy.\n"
-            f"Remedy: Automated reversal protocol initiated under {tat_rule}. If credit is delayed beyond prescribed TAT, you are entitled to {comp_rule}.\n"
-            f"Settlement memorandum issued autonomously by Nova-AI Sentinel within 30-second AI SLA guarantee."
+            f"Drafted Assessment ({service} | {ref_val} | INR {amt_val:,.2f} at {bank_name}):\n"
+            f"Findings: Nova-AI completed pre-triage ledger check under {tat_rule}.\n"
+            f"Remedy Draft: {comp_rule} rule mapped. Pending mandatory Human Officer & Checker sign-off per RBI HITL guidelines."
         )
         
-        # Generate official resolution certificate receipt file
+        # Generate official resolution draft receipt file
         proof_filename = f"resolution_receipt_{complaint.token}.txt"
         proof_dir = UPLOAD_DIR
         os.makedirs(proof_dir, exist_ok=True)
         proof_filepath = os.path.join(proof_dir, proof_filename)
         
         receipt_content = f"""=======================================================
-GRIEVANCEIQ - OFFICIAL NOVA-AI SETTLEMENT RECEIPT
+GRIEVANCEIQ - NOVA-AI DRAFT SETTLEMENT BRIEF (HITL)
 =======================================================
 Complaint Token   : {complaint.token}
-Resolution Date   : {now.strftime('%Y-%m-%d %H:%M:%S UTC')}
+Drafted Date      : {now.strftime('%Y-%m-%d %H:%M:%S UTC')}
 Institution       : {bank_name}
 Service Category  : {service}
 Disputed Amount   : INR {amt_val:,.2f}
 Reference ID / UTR: {ref_val}
-Resolver Engine   : Nova-AI Sentinel (Automated Settlement Desk)
-Resolution Outcome: AUTONOMOUSLY RESOLVED (< 30s SLA)
+Triage Engine     : Nova-AI Sentinel (Assistive Triage)
+Workflow State    : RESOLUTION PROPOSED — PENDING HUMAN APPROVAL
 Statutory Rule    : {tat_rule}
 Remedy Guarantee  : {comp_rule}
-Switch Trace Code : NPCI-RECON-SUCCESS-{complaint.token[-6:].upper()}
-Ledger Validation : 100% RECONCILED - ZERO DISCREPANCY
+Switch Trace Code : NPCI-RECON-DRAFT-{complaint.token[-6:].upper()}
 ======================================================="""
         try:
             with open(proof_filepath, "w", encoding="utf-8") as f:
@@ -632,17 +657,17 @@ Ledger Validation : 100% RECONCILED - ZERO DISCREPANCY
         except Exception:
             res_proof_url = None
             
-        # Add Resolution record
+        # Add Resolution draft record (Pending Human Sign-off)
         resolution_record = Resolution(
             complaint_id=complaint.complaint_id,
-            worker_id=1,  # System Admin / Nova Bot
+            worker_id=assigned_officer.user_id if assigned_officer else 1,
             resolution_details=complaint.resolution_notes,
-            resolution_type="AI Autonomous Settlement",
+            resolution_type="AI Assisted Draft (Pending Human Sign-Off)",
             transaction_reference=ref_val,
             resolved_amount=amt_val,
             resolution_proof_path=res_proof_url,
             resolution_date=now,
-            customer_confirmation_status="ACCEPTED"
+            customer_confirmation_status="PENDING_HUMAN_APPROVAL"
         )
         db.add(resolution_record)
         
@@ -650,20 +675,20 @@ Ledger Validation : 100% RECONCILED - ZERO DISCREPANCY
         db.add(StatusHistory(
             complaint_id=complaint.complaint_id,
             old_status=old_status,
-            new_status="resolved",
-            changed_by="Nova-AI Sentinel",
+            new_status="resolution_proposed",
+            changed_by="Nova-AI Sentinel (HITL)",
             changed_at=now,
-            comment="Autonomously resolved within 25 seconds by Nova-AI Sentinel after inter-bank clearing verification."
+            comment="AI drafted settlement proposal under 30s and routed to Human Officer for mandatory RBI sign-off."
         ))
         
         # Log Audit Event
         log_audit_event(
             db=db,
             actor_type="system",
-            action="AUTONOMOUS_BOT_RESOLUTION",
+            action="AI_RESOLUTION_PROPOSED_HITL",
             entity_type="complaint",
             entity_id=complaint.token,
-            details=f"Autonomously resolved by Nova-AI Sentinel under 30s. Remedy initiated for INR {amt_val:,.2f}."
+            details=f"AI drafted settlement proposal for INR {amt_val:,.2f}. Routed to Human Officer for mandatory approval."
         )
         
         # Create Customer Notification
@@ -672,12 +697,12 @@ Ledger Validation : 100% RECONCILED - ZERO DISCREPANCY
             complaint_id=complaint.complaint_id,
             recipient_type="customer",
             notification_type="STATUS_UPDATE",
-            title="Grievance Autonomously Resolved by Nova-AI Sentinel",
+            title="AI Assessment Drafted — Routed to Bank Officer",
             body=f"Your complaint {complaint.token} has been successfully resolved in under 30 seconds. Statutory reversal protocol initiated."
         )
         
         db.commit()
-        print(f"[Nova-AI Auto-Resolver] Successfully resolved complaint {token} in <30s!")
+        print(f"[AI Co-Pilot HITL] Drafted proposal for complaint {token} (pending officer sign-off).")
         return True
     except Exception as e:
         db.rollback()
@@ -1022,9 +1047,9 @@ async def submit_complaint(
             complaint_id=new_complaint.complaint_id,
             old_status=None,
             new_status="bot_processing",
-            changed_by="Nova-AI Sentinel",
+            changed_by="GrievanceIQ AI Co-Pilot",
             changed_at=now,
-            comment=f"Complaint validated (Score {validity_res['score']}/100) and assigned to Nova-AI Sentinel (Automated Settlement Desk). Inter-bank reconciliation active (Target SLA < 30s)."
+            comment=f"Complaint validated (Score {validity_res['score']}/100). AI Co-Pilot is pre-triaging and drafting resolution brief for human officer review."
         )
     db.add(status_hist)
 
@@ -1063,8 +1088,8 @@ async def submit_complaint(
             complaint_id=new_complaint.complaint_id,
             recipient_type="customer",
             notification_type="BOT_ASSIGNED",
-            title="Grievance Assigned to Nova-AI Sentinel",
-            body=f"Your complaint {token} has been assigned to Nova-AI Sentinel (Automated Settlement Desk). System is reconciling banking switch ledgers (SLA < 30s)."
+            title="Complaint Received — AI Pre-Triage & Officer Routing",
+            body=f"Your complaint {token} is being pre-triaged by GrievanceIQ AI Co-Pilot to assist the assigned bank officer under RBI HITL guidelines."
         )
 
     db.commit()
@@ -1386,10 +1411,10 @@ def track_complaint(token: str, db: Session = Depends(get_db)):
     sla_info = evaluate_sla_status(complaint.sla_deadline, complaint.status)
 
     # Officer info
-    if complaint.resolution_mode == "BOT" or not complaint.assigned_officer:
-        officer_name = "Nova-AI Sentinel (Automated Settlement Desk)"
-    else:
+    if complaint.assigned_officer:
         officer_name = complaint.assigned_officer.full_name
+    else:
+        officer_name = "AI Co-Pilot (Pending Officer)"
     officer_dept = complaint.department.department_name if complaint.department else "General"
     bank_name = complaint.company.company_name if complaint.company else "Unknown Bank"
 
@@ -1844,6 +1869,20 @@ def get_notifications(
     } for n in notifs]
 
 
+@app.post("/api/notifications/mark-read")
+def mark_notifications_read(
+    recipient_type: str = Query("customer"),
+    db: Session = Depends(get_db)
+):
+    """Marks all notifications for a recipient type as read when opened in the UI."""
+    db.query(Notification).filter(
+        Notification.recipient_type == recipient_type,
+        Notification.is_read == False
+    ).update({"is_read": True}, synchronize_session=False)
+    db.commit()
+    return {"status": "ok"}
+
+
 # =============================================================
 # 10. ADMIN & OFFICER WORKSPACE
 # =============================================================
@@ -1935,7 +1974,7 @@ def list_admin_complaints(
             "evidence_rejection_reason": c.evidence_rejection_reason,
             "proof_file_path": c.proof_file_path,
             "assigned_officer": (
-                c.assigned_officer.full_name if c.assigned_officer else "Nova-AI Sentinel"
+                c.assigned_officer.full_name if c.assigned_officer else "AI Co-Pilot (Pending Officer)"
             ),
             "sla": sla_info,
             "created_at": c.created_at.isoformat() if c.created_at else c.submitted_at
@@ -2191,7 +2230,7 @@ def create_kb_article(
 
 @app.get("/api/admin/audit-logs")
 def get_admin_audit_logs(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_read_db),
     current_user: User = Depends(get_current_user)
 ):
     logs = db.query(AuditLog).order_by(AuditLog.log_id.desc()).limit(100).all()
@@ -2219,7 +2258,7 @@ def verify_audit_integrity(
 
 @app.get("/api/admin/audit/worm-export")
 def export_worm_immutable_ledger(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_read_db),
     current_user: User = Depends(get_current_user)
 ):
     """Generates an immutable WORM (Write-Once-Read-Many) compliant archive manifest per CERT-In Section 70B."""
@@ -2330,7 +2369,7 @@ def list_bank_employees(
 # =============================================================
 
 @app.get("/api/analytics/overview")
-def get_analytics_overview(db: Session = Depends(get_db)):
+def get_analytics_overview(db: Session = Depends(get_read_db)):
     from sqlalchemy import case as sa_case
     # Single-pass aggregation — replaces 8 sequential queries
     row = db.query(
@@ -2387,7 +2426,7 @@ def get_analytics_overview(db: Session = Depends(get_db)):
     }
 
 @app.get("/api/analytics/trends")
-def get_analytics_trends(db: Session = Depends(get_db)):
+def get_analytics_trends(db: Session = Depends(get_read_db)):
     # Complaints by department
     dept_stats = db.query(
         Department.department_name,
@@ -3047,7 +3086,7 @@ def get_investigation_notes(
 # =============================================================
 
 @app.get("/api/analytics/ai-performance")
-def get_ai_performance_metrics(db: Session = Depends(get_db)):
+def get_ai_performance_metrics(db: Session = Depends(get_read_db)):
     """
     Returns granular data metrics on all complaints resolved by AI vs Human.
     """
@@ -3141,15 +3180,14 @@ def ai_resolve_batch(db: Session = Depends(get_db), current_user: User = Depends
 
     resolved_now = []
     for complaint in selected:
-        complaint.status = "resolved"
+        complaint.status = "resolution_proposed"
         complaint.resolution_mode = "BOT"
-        complaint.resolved_at = datetime.utcnow()
         if not complaint.validity_score:
             complaint.validity_score = round(random.uniform(82.0, 97.5), 1)
         complaint.resolution_notes = (
-            f"Nova-AI Sentinel autonomously resolved this complaint under RBI Master Direction "
-            f"2016/17 Section 4(b). Validity Score: {complaint.validity_score}%. "
-            f"Automated redressal memorandum issued. Reference: AGY-BOT-{complaint.token[-6:].upper()}."
+            f"AI Co-Pilot drafted this assessment under RBI Master Direction "
+            f"2016/17 Section 4(b) (Validity: {complaint.validity_score}%) to assist human officer sign-off. "
+            f"Reference: AGY-HITL-{complaint.token[-6:].upper()}."
         )
         resolved_now.append(complaint.token)
 
@@ -3158,7 +3196,7 @@ def ai_resolve_batch(db: Session = Depends(get_db), current_user: User = Depends
     new_bot_count = db.query(Complaint).filter(Complaint.resolution_mode == "BOT").count()
 
     return {
-        "message": f"Nova-AI resolved {len(resolved_now)} complaints in this batch.",
+        "message": f"AI Co-Pilot pre-triaged {len(resolved_now)} complaints for faster human officer resolution.",
         "resolved_tokens": resolved_now,
         "total_ai_resolved": new_bot_count
     }
@@ -3167,7 +3205,7 @@ def ai_resolve_batch(db: Session = Depends(get_db), current_user: User = Depends
 @app.get("/api/intelligence/bank-leaderboard")
 def get_bank_performance_leaderboard(
     month: Optional[str] = Query(None, description="Filter ranking by YYYY-MM"),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_read_db)
 ):
     """
     Returns dynamic monthly Bank Performance Leaderboard ranking institutions
@@ -3176,7 +3214,7 @@ def get_bank_performance_leaderboard(
     return get_bank_leaderboard(db, selected_month=month)
 
 @app.get("/api/intelligence/bank-health")
-def get_bank_health(db: Session = Depends(get_db)):
+def get_bank_health(db: Session = Depends(get_read_db)):
     from sqlalchemy import case as sa_case
     row = db.query(
         func.count(Complaint.complaint_id).label("total"),

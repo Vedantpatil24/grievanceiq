@@ -159,10 +159,12 @@ export default function SubmitComplaint() {
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [micFeedback, setMicFeedback] = useState(null);
   const recognitionRef = React.useRef(null);
   const baseTextRef = React.useRef('');
 
   const toggleVoiceDictation = () => {
+    setMicFeedback(null);
     if (isListening) {
       if (recognitionRef.current) {
         try { recognitionRef.current.stop(); } catch (e) {}
@@ -173,7 +175,7 @@ export default function SubmitComplaint() {
 
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
-      alert("Voice dictation is supported in modern browsers like Google Chrome and Microsoft Edge.");
+      setMicFeedback('Voice dictation requires Google Chrome or Microsoft Edge.');
       return;
     }
 
@@ -206,7 +208,13 @@ export default function SubmitComplaint() {
       };
 
       rec.onerror = (event) => {
-        console.warn('Speech recognition status:', event.error);
+        const errMap = {
+          'not-allowed': 'Microphone access blocked. Allow mic permission in browser address bar.',
+          'audio-capture': 'No microphone device detected.',
+          'network': 'Speech recognition service unavailable (check internet / Chrome speech service).',
+          'no-speech': 'No speech detected — try speaking closer to the microphone.'
+        };
+        setMicFeedback(errMap[event.error] || `Voice input error: ${event.error}`);
         if (event.error !== 'no-speech') {
           setIsListening(false);
         }
@@ -220,7 +228,7 @@ export default function SubmitComplaint() {
       rec.start();
       setIsListening(true);
     } catch (err) {
-      console.error('Error starting speech recognition:', err);
+      setMicFeedback('Could not start microphone: ' + (err.message || 'unknown error'));
       setIsListening(false);
     }
   };
@@ -629,45 +637,49 @@ export default function SubmitComplaint() {
                 <label className="form-label" style={{ marginBottom: 0 }}>
                   {t('narrative_label')}
                 </label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <button
-                    type="button"
-                    onClick={toggleVoiceDictation}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '4px 12px',
-                      borderRadius: '20px',
-                      border: isListening ? '1.5px solid #ef4444' : '1px solid #bfdbfe',
-                      background: isListening ? '#fef2f2' : '#eff6ff',
-                      color: isListening ? '#dc2626' : '#1d4ed8',
-                      cursor: 'pointer',
-                      fontSize: '0.78rem',
-                      fontWeight: '700',
-                      transition: 'all 0.2s'
-                    }}
-                    title="Speak in Hindi, Marathi, or English"
-                  >
-                    <Mic size={14} />
-                    {isListening ? '🔴 Listening... (Speak now)' : '🎙️ Speak Grievance (Voice-to-Text)'}
-                  </button>
-                  <span style={{ fontSize: '0.8rem', color: '#2563eb', fontWeight: '600' }}>
-                    {t('narrative_sub')}
-                  </span>
-                </div>
+                <span style={{ fontSize: '0.8rem', color: '#2563eb', fontWeight: '600' }}>
+                  {t('narrative_sub')}
+                </span>
               </div>
-              <textarea 
-                rows="4" 
-                className="form-textarea" 
-                placeholder={lang === 'hi' ? t('narrative_placeholder') : activeConfig.descriptionHint}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                required
-                style={{ fontSize: '0.925rem', lineHeight: '1.55' }}
-              ></textarea>
-              <div style={{ display: 'flex', gap: '8px', marginTop: '6px', flexWrap: 'wrap', fontSize: '0.78rem', color: '#64748b' }}>
+              <div style={{ position: 'relative' }}>
+                <textarea 
+                  rows="4" 
+                  className="form-textarea" 
+                  placeholder={lang === 'hi' ? t('narrative_placeholder') : activeConfig.descriptionHint}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  required
+                  style={{ fontSize: '0.925rem', lineHeight: '1.55', paddingRight: '46px' }}
+                ></textarea>
+                <button
+                  type="button"
+                  onClick={toggleVoiceDictation}
+                  title={isListening ? 'Listening... Click to stop' : 'Voice-to-Text (Hindi / Marathi / English)'}
+                  aria-label="Voice-to-Text"
+                  style={{
+                    position: 'absolute',
+                    right: '10px',
+                    bottom: '10px',
+                    width: '32px',
+                    height: '32px',
+                    borderRadius: '50%',
+                    border: isListening ? '1.5px solid #ef4444' : '1px solid #cbd5e1',
+                    background: isListening ? '#fef2f2' : '#f8fafc',
+                    color: isListening ? '#dc2626' : '#1d4ed8',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.08)'
+                  }}
+                >
+                  <Mic size={16} />
+                </button>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginTop: '6px', flexWrap: 'wrap', fontSize: '0.78rem', color: '#64748b' }}>
                 <span>Example Hinglish: <em>"Mere account se 4500 rs kat gaye lekin samne wale ko receive nahi hue."</em></span>
+                {isListening && <span style={{ color: '#dc2626', fontWeight: '700' }}>● Listening ({lang.toUpperCase()})...</span>}
+                {!isListening && micFeedback && <span style={{ color: '#b45309', fontWeight: '600' }}>⚠️ {micFeedback}</span>}
               </div>
             </div>
 

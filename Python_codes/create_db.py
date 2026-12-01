@@ -28,6 +28,15 @@ else:
     engine = create_engine(DATABASE_URL, pool_size=20, max_overflow=10, pool_pre_ping=True)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+# National-Scale Read Replica Support (Primary DB handles writes; Read Replica handles heavy RBI analytics)
+READ_DATABASE_URL = os.getenv("READ_DATABASE_URL", "").strip()
+if READ_DATABASE_URL and not READ_DATABASE_URL.startswith("sqlite"):
+    read_engine = create_engine(READ_DATABASE_URL, pool_size=20, max_overflow=10, pool_pre_ping=True)
+    ReadSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=read_engine)
+else:
+    ReadSessionLocal = SessionLocal
+
 Base = declarative_base()
 
 
