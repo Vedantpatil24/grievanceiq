@@ -132,7 +132,11 @@ from bank_intelligence import (
 )
 
 # JWT Security Configurations
-SECRET_KEY = os.environ.get("GRIEVANCEIQ_JWT_SECRET", os.environ.get("SECRET_KEY", "grievanceiq_super_secret_production_key_bfsi_2026"))
+ENVIRONMENT = os.environ.get("ENVIRONMENT", "development").lower()
+_env_secret = os.environ.get("GRIEVANCEIQ_JWT_SECRET") or os.environ.get("SECRET_KEY")
+if ENVIRONMENT == "production" and not _env_secret:
+    raise RuntimeError("GRIEVANCEIQ_JWT_SECRET or SECRET_KEY must be set in production.")
+SECRET_KEY = _env_secret or "grievanceiq_super_secret_production_key_bfsi_2026"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 
@@ -1340,7 +1344,10 @@ def send_citizen_otp(payload: CitizenOtpSendIn):
     otp_code = str(secrets.randbelow(900000) + 100000)
     citizen_otp_store[clean_mob] = {"otp": otp_code, "expires_at": datetime.utcnow() + timedelta(minutes=10), "attempts": 0}
     masked = f"+91-XXXXXX{clean_mob[-4:]}"
-    return {"status": "OTP_SENT", "masked_mobile": masked, "valid_until_seconds": 600, "dev_otp": otp_code, "message": f"6-digit statutory OTP dispatched to {masked}."}
+    resp = {"status": "OTP_SENT", "masked_mobile": masked, "valid_until_seconds": 600, "message": f"6-digit statutory OTP dispatched to {masked}."}
+    if ENVIRONMENT != "production":
+        resp["dev_otp"] = otp_code
+    return resp
 
 @app.post("/api/citizen/otp/verify")
 def verify_citizen_otp(payload: CitizenOtpVerifyIn):
