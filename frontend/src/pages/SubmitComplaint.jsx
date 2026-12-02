@@ -160,11 +160,13 @@ export default function SubmitComplaint() {
   const [copied, setCopied] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [micFeedback, setMicFeedback] = useState(null);
+  const [interimText, setInterimText] = useState('');
+  const [speechLang, setSpeechLang] = useState('en-IN');
   const recognitionRef = React.useRef(null);
-  const baseTextRef = React.useRef('');
 
   const toggleVoiceDictation = () => {
     setMicFeedback(null);
+    setInterimText('');
     if (isListening) {
       if (recognitionRef.current) {
         try { recognitionRef.current.stop(); } catch (e) {}
@@ -184,27 +186,23 @@ export default function SubmitComplaint() {
       rec.continuous = true;
       rec.interimResults = true;
       rec.maxAlternatives = 1;
-      rec.lang = lang === 'hi' ? 'hi-IN' : (lang === 'mr' ? 'mr-IN' : 'en-IN');
-
-      // Preserve existing text so speech appends smoothly without repeating
-      baseTextRef.current = description || '';
+      rec.lang = speechLang;
 
       rec.onresult = (e) => {
-        let sessionFinal = '';
-        let sessionInterim = '';
-
-        for (let i = 0; i < e.results.length; ++i) {
-          const res = e.results[i];
-          if (res.isFinal) {
-            sessionFinal += res[0].transcript + ' ';
+        let finalizedChunk = '';
+        let interimChunk = '';
+        for (let i = e.resultIndex; i < e.results.length; ++i) {
+          const transcript = e.results[i][0].transcript;
+          if (e.results[i].isFinal) {
+            finalizedChunk += transcript.trim() + ' ';
           } else {
-            sessionInterim += res[0].transcript;
+            interimChunk += transcript;
           }
         }
-
-        const spoken = (sessionFinal + sessionInterim).trim();
-        const prefix = baseTextRef.current ? baseTextRef.current.trim() + ' ' : '';
-        setDescription(prefix + spoken);
+        if (finalizedChunk) {
+          setDescription(prev => (prev ? prev.trimEnd() + ' ' : '') + finalizedChunk.trim());
+        }
+        setInterimText(interimChunk.trim());
       };
 
       rec.onerror = (event) => {
@@ -217,11 +215,13 @@ export default function SubmitComplaint() {
         setMicFeedback(errMap[event.error] || `Voice input error: ${event.error}`);
         if (event.error !== 'no-speech') {
           setIsListening(false);
+          setInterimText('');
         }
       };
 
       rec.onend = () => {
         setIsListening(false);
+        setInterimText('');
       };
 
       recognitionRef.current = rec;
@@ -651,34 +651,44 @@ export default function SubmitComplaint() {
                   required
                   style={{ fontSize: '0.925rem', lineHeight: '1.55', paddingRight: '46px' }}
                 ></textarea>
-                <button
-                  type="button"
-                  onClick={toggleVoiceDictation}
-                  title={isListening ? 'Listening... Click to stop' : 'Voice-to-Text (Hindi / Marathi / English)'}
-                  aria-label="Voice-to-Text"
-                  style={{
-                    position: 'absolute',
-                    right: '10px',
-                    bottom: '10px',
-                    width: '32px',
-                    height: '32px',
-                    borderRadius: '50%',
-                    border: isListening ? '1.5px solid #ef4444' : '1px solid #cbd5e1',
-                    background: isListening ? '#fef2f2' : '#f8fafc',
-                    color: isListening ? '#dc2626' : '#1d4ed8',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.08)'
-                  }}
-                >
-                  <Mic size={16} />
-                </button>
+                <div style={{ position: 'absolute', right: '10px', bottom: '10px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <select
+                    value={speechLang}
+                    onChange={(e) => setSpeechLang(e.target.value)}
+                    disabled={isListening}
+                    title="Voice Language"
+                    style={{ fontSize: '0.68rem', fontWeight: '700', padding: '2px 4px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', color: '#334155', cursor: 'pointer' }}
+                  >
+                    <option value="en-IN">EN</option>
+                    <option value="hi-IN">हिं</option>
+                    <option value="mr-IN">मर</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={toggleVoiceDictation}
+                    title={isListening ? 'Listening... Click to stop' : 'Voice-to-Text'}
+                    aria-label="Voice-to-Text"
+                    style={{
+                      width: '32px',
+                      height: '32px',
+                      borderRadius: '50%',
+                      border: isListening ? '1.5px solid #ef4444' : '1px solid #cbd5e1',
+                      background: isListening ? '#fef2f2' : '#f8fafc',
+                      color: isListening ? '#dc2626' : '#1d4ed8',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      boxShadow: '0 1px 3px rgba(0,0,0,0.08)'
+                    }}
+                  >
+                    <Mic size={16} />
+                  </button>
+                </div>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginTop: '6px', flexWrap: 'wrap', fontSize: '0.78rem', color: '#64748b' }}>
                 <span>Example Hinglish: <em>"Mere account se 4500 rs kat gaye lekin samne wale ko receive nahi hue."</em></span>
-                {isListening && <span style={{ color: '#dc2626', fontWeight: '700' }}>● Listening ({lang.toUpperCase()})...</span>}
+                {isListening && <span style={{ color: '#dc2626', fontWeight: '700' }}>● {interimText ? `"${interimText}"` : `Listening (${speechLang})...`}</span>}
                 {!isListening && micFeedback && <span style={{ color: '#b45309', fontWeight: '600' }}>⚠️ {micFeedback}</span>}
               </div>
             </div>

@@ -3575,15 +3575,18 @@ def get_complaint_document(token: str, db: Session = Depends(get_db)):
 
 class NovaChatInput(BaseModel):
     query: str
+    history: Optional[List[dict]] = None
+    current_page: Optional[str] = None
 
 @app.post("/api/ai/assistant-chat")
-def nova_assistant_chat(payload: NovaChatInput, db: Session = Depends(get_db)):
+def nova_assistant_chat(payload: NovaChatInput, db: Session = Depends(get_read_db)):
     """
-    Intelligent dynamic assistant endpoint capable of answering application questions,
-    regulatory procedures, user account inquiries, Hinglish queries, and operational statistics.
+    Interactive GrievanceIQ AI Co-Pilot: performs live ticket lookup, live bank leaderboard stats,
+    real-time ML triage & Vernacular entity extraction on user narratives, KB search, and guided actions.
     """
     import re
-    q = payload.query.strip().lower()
+    raw_q = payload.query.strip()
+    q = raw_q.lower()
 
     # 1. Direct Ticket Token lookup
     match = re.search(r'(grv-\d{4}-\d{5})', q)
@@ -3593,99 +3596,82 @@ def nova_assistant_chat(payload: NovaChatInput, db: Session = Depends(get_db)):
         if comp:
             b_name = comp.company.company_name if comp.company else "Bank"
             dept_name = comp.department.department_name if comp.department else "Desk"
-            msg = f"Found Ticket {comp.token}: Status is '{comp.status.replace('_', ' ').title()}' assigned to {b_name} ({dept_name}). Disputed Amount: ₹{comp.amount or 0:,.2f}. You can view the full milestone audit log on the 'Track Complaint' tab."
-            return {
-                "reply": msg,
-                "response": msg
-            }
-        else:
-            return {
-                "reply": f"Ticket token '{token_found}' was not found in the ledger. Please ensure the token format is correct (e.g. GRV-2026-15011).",
-                "response": f"Ticket token '{token_found}' was not found in the ledger. Please ensure the token format is correct (e.g. GRV-2026-15011)."
-            }
+            officer = comp.assigned_officer.full_name if comp.assigned_officer else "AI Co-Pilot (Pending Officer)"
+            msg = f"Ticket {comp.token} ({b_name} • {dept_name}): Status is '{comp.status.replace('_', ' ').title()}', Priority: {comp.priority}, Handler: {officer}, Amount: ₹{comp.amount or 0:,.2f}."
+            return {"reply": msg, "response": msg, "actions": [{"label": f"Track {comp.token}", "path": f"/track?token={comp.token}"}]}
+        msg = f"Ticket '{token_found}' was not found in the ledger. Double-check the format (e.g. GRV-2026-00001)."
+        return {"reply": msg, "response": msg, "actions": [{"label": "Open Tracker", "path": "/track"}]}
 
-    # 2. Platform live metrics & counts
+    # 2. Real-Time Complaint Narrative Triage (User describes an actual problem in chat!)
+    if len(raw_q.split()) >= 5 and any(k in q for k in ["rs", "inr", "₹", "kat", "debited", "failed", "fraud", "stolen", "charge", "loan", "noc", "cibil", "freeze", "utr", "upi", "atm", "card"]):
+        from indian_nlp_extractor import extract_indian_bfsi_entities
+        entities = extract_indian_bfsi_entities(raw_q)
+        ml_res = classify_complaint(raw_q, amount=entities.get("extracted_amount"))
+        amt_txt = f" | Amount: ₹{entities['extracted_amount']:,.0f}" if entities.get("extracted_amount") else ""
+        utr_txt = f" | UTR: {entities['extracted_utr']}" if entities.get("extracted_utr") else ""
+        msg = (f"AI Pre-Triage Analysis: Category '{ml_res['predicted_category']}' → Routed to {ml_res['department_name']} "
+               f"(Priority: {ml_res['priority']}{amt_txt}{utr_txt}). "
+               f"Ready to file this? Click below to submit with DPDP Aadhaar/PAN masking & OCR verification.")
+        return {"reply": msg, "response": msg, "actions": [{"label": "Submit This Grievance", "path": "/submit"}]}
+
+    # 3. Live Bank Leaderboard / Specific Bank Health Inquiry
+    if any(k in q for k in ["leaderboard", "best bank", "worst bank", "ranking", "sbi", "hdfc", "icici", "axis", "pnb", "bank of baroda"]):
+        lb = get_bank_leaderboard(db)
+        rows = lb.get("leaderboard", [])
+        if rows:
+            matched_bank = next((r for r in rows if any(tok in r["bank_name"].lower() for tok in q.split() if len(tok) >= 3)), None)
+            if matched_bank:
+                msg = (f"{matched_bank['bank_name']} Live Stats ({lb.get('selected_month')}): "
+                       f"Rank #{matched_bank['rank']} • Health Score {matched_bank['composite_score']}/100 (Grade {matched_bank['grade']}) • "
+                       f"{matched_bank['total_complaints']:,} complaints, {matched_bank['sla_compliance_rate']}% SLA compliance.")
+                return {"reply": msg, "response": msg, "actions": [{"label": "File Against This Bank", "path": "/submit"}]}
+            top3 = ", ".join([f"#{r['rank']} {r['bank_name']} ({r['composite_score']}/100)" for r in rows[:3]])
+            msg = f"Live RBI Bank Performance Leaderboard ({lb.get('selected_month')}): Top 3 — {top3}. Ask about any specific bank (SBI, HDFC, ICICI, Axis, PNB) for details!"
+            return {"reply": msg, "response": msg, "actions": [{"label": "File a Complaint", "path": "/submit"}]}
+
+    # 4. Platform live metrics & counts
     if any(k in q for k in ["total complaint", "how many", "database", "stats", "count", "record", "kitne complaint"]):
         total = db.query(Complaint).count()
         resolved = db.query(Complaint).filter(Complaint.status == "resolved").count()
-        bot_res = db.query(Complaint).filter(Complaint.resolution_mode == "BOT").count()
-        return {
-            "reply": f"GrievanceIQ is actively processing {total:,} banking complaints across India. Over {resolved:,} cases have been settled, with {bot_res:,} resolved autonomously by Nova-AI Sentinel in under 30 seconds.",
-                "response": f"GrievanceIQ is actively processing {total:,} banking complaints across India. Over {resolved:,} cases have been settled, with {bot_res:,} resolved autonomously by Nova-AI Sentinel in under 30 seconds."
-        }
+        pending_hitl = db.query(Complaint).filter(Complaint.status == "resolution_proposed").count()
+        msg = f"Live Ledger: {total:,} total grievances tracked, {resolved:,} resolved with Human-in-the-Loop approval, and {pending_hitl:,} AI-drafted briefs awaiting officer sign-off."
+        return {"reply": msg, "response": msg, "actions": [{"label": "Track a Ticket", "path": "/track"}]}
 
-    # 3. ATM cash withdrawal failures & debits
-    if any(k in q for k in ["atm", "cash nahi", "paisa cut", "paise cut", "atm fail", "dispense", "cash not dispensed", "machine"]):
-        return {
-            "reply": "For ATM cash failure (account debited but cash not dispensed): 1. Note the ATM terminal ID and transaction date/time. 2. File a complaint under 'Cards & ATM Services'. 3. Under RBI rules (Circular DPSS.PD.No.2632/2011), the bank must auto-reverse within 5 calendar days (T+5), failing which they must pay ₹100 per day compensation.",
-                "response": "For ATM cash failure (account debited but cash not dispensed): 1. Note the ATM terminal ID and transaction date/time. 2. File a complaint under 'Cards & ATM Services'. 3. Under RBI rules (Circular DPSS.PD.No.2632/2011), the bank must auto-reverse within 5 calendar days (T+5), failing which they must pay ₹100 per day compensation."
-        }
+    # 5. RBI TAT / Compensation / Ombudsman / Proof / How-to
+    if any(k in q for k in ["rbi", "sla", "turnaround", "tat", "compensation", "ombudsman", "delay", "fine", "harjana", "rule"]):
+        msg = "RBI TAT Mandate: UPI/IMPS failures must reverse in T+1 day; ATM cash failures in T+5 days. Delays earn ₹100/day statutory compensation. Unresolved cases >30 days or rejected claims auto-escalate to the Internal Ombudsman (RB-IOS 2021)."
+        return {"reply": msg, "response": msg, "actions": [{"label": "Submit Grievance", "path": "/submit"}, {"label": "Track Ticket", "path": "/track"}]}
 
-    # 4. UPI, IMPS, and Digital Transfer failures
-    if any(k in q for k in ["upi", "imps", "neft", "gpay", "phonepe", "paytm", "transfer", "pending", "fas gaya", "atak gaya"]):
-        return {
-            "reply": "For failed UPI/IMPS payments: If funds were debited from your bank but not credited to the beneficiary, the transaction is held in the NPCI switch. The bank has T+1 day to reverse it. If unresolved after 24 hours, submit a grievance on this portal with your 12-digit UTR/RRN number for instant automated reconciliation.",
-                "response": "For failed UPI/IMPS payments: If funds were debited from your bank but not credited to the beneficiary, the transaction is held in the NPCI switch. The bank has T+1 day to reverse it. If unresolved after 24 hours, submit a grievance on this portal with your 12-digit UTR/RRN number for instant automated reconciliation."
-        }
+    if any(k in q for k in ["document", "proof", "pdf", "png", "receipt", "evidence", "statement", "upload", "mask", "aadhaar", "pan"]):
+        msg = "Upload PNG, JPG, PDF, GIF, or BMP receipts (up to 10 MB). GrievanceIQ masks Aadhaar/PAN in your browser before upload, checks file magic-bytes, and runs 5-field OCR cross-matching."
+        return {"reply": msg, "response": msg, "actions": [{"label": "Upload & Submit", "path": "/submit"}]}
 
-    # 5. Turnaround Time (TAT), RBI rules, Delay Compensation
-    if any(k in q for k in ["rbi", "sla", "turnaround", "tat", "compensation", "ombudsman", "delay", "days", "fine", "harjana", "rule"]):
-        return {
-            "reply": "RBI Master Direction on Turnaround Time (TAT) Framework: Failed ATM withdrawals and card POS charges must be resolved within T+5 days. Failed UPI transfers must be reversed within T+1 day. If the bank exceeds these timelines without customer fault, you are entitled to statutory compensation of ₹100 per day credited directly to your bank account.",
-                "response": "RBI Master Direction on Turnaround Time (TAT) Framework: Failed ATM withdrawals and card POS charges must be resolved within T+5 days. Failed UPI transfers must be reversed within T+1 day. If the bank exceeds these timelines without customer fault, you are entitled to statutory compensation of ₹100 per day credited directly to your bank account."
-        }
-
-    # 6. Credentials & Logins
-    if any(k in q for k in ["officer", "staff", "admin", "login", "password", "credential", "id"]):
-        return {
-            "reply": "Portal Credentials: Admin Console is admin@grievanceiq.in / admin123. Banking Officers use password emp123 (pooja.sharma@grievanceiq.in for Card Disputes, rahul.nair@grievanceiq.in for Loan Servicing, vikram.mehta@grievanceiq.in for Retail Banking). Customer accounts can be created on the Register page.",
-                "response": "Portal Credentials: Admin Console is admin@grievanceiq.in / admin123. Banking Officers use password emp123 (pooja.sharma@grievanceiq.in for Card Disputes, rahul.nair@grievanceiq.in for Loan Servicing, vikram.mehta@grievanceiq.in for Retail Banking). Customer accounts can be created on the Register page."
-        }
-
-    # 7. Document Proof & OCR Verification
-    if any(k in q for k in ["document", "proof", "pdf", "png", "receipt", "evidence", "statement", "screenshot", "file"]):
-        return {
-            "reply": "Accepted proof formats include Bank Statements, ATM advice receipts, Debit SMS screenshots, and POS terminal charge slips in PNG, JPG, or PDF formats. Our autonomous 5-Field OCR inspects the transaction timestamp, disputed amount, bank name, and reference ID to guarantee authenticity.",
-                "response": "Accepted proof formats include Bank Statements, ATM advice receipts, Debit SMS screenshots, and POS terminal charge slips in PNG, JPG, or PDF formats. Our autonomous 5-Field OCR inspects the transaction timestamp, disputed amount, bank name, and reference ID to guarantee authenticity."
-        }
-
-    # 8. What-If Simulation & Analytics
-    if any(k in q for k in ["what if", "simulation", "simulator", "predictive", "workforce", "analytics"]):
-        return {
-            "reply": "The What-If Simulation and Predictive Intelligence engine in the Admin Console allows financial executives to simulate how changes in branch officer workforce or seasonal complaint volume surges impact average Turnaround Time (TAT) and prevent SLA breaches using operational mathematical models.",
-                "response": "The What-If Simulation and Predictive Intelligence engine in the Admin Console allows financial executives to simulate how changes in branch officer workforce or seasonal complaint volume surges impact average Turnaround Time (TAT) and prevent SLA breaches using operational mathematical models."
-        }
-
-    # 9. How to lodge / submit a grievance
     if any(k in q for k in ["submit", "file", "lodge", "register", "kaise kare", "shikayat", "complaint"]):
-        return {
-            "reply": "To lodge a dispute: Click 'Submit Complaint' in the top navigation. Pick your bank (SBI, HDFC, ICICI, Axis, PNB), select the service department, enter the disputed amount and reference ID (UTR/Card #), describe your issue, and attach your receipt. You will receive an immediate statutory tracking token.",
-                "response": "To lodge a dispute: Click 'Submit Complaint' in the top navigation. Pick your bank (SBI, HDFC, ICICI, Axis, PNB), select the service department, enter the disputed amount and reference ID (UTR/Card #), describe your issue, and attach your receipt. You will receive an immediate statutory tracking token."
-        }
+        msg = "To lodge a complaint: Open 'Submit Complaint', choose your bank & service, describe your issue (English/Hindi/Marathi or voice), attach payment proof, and receive an instant tracking token + PDF receipt."
+        return {"reply": msg, "response": msg, "actions": [{"label": "Go to Submit Complaint", "path": "/submit"}]}
 
-    # 10. How to track existing ticket
-    if any(k in q for k in ["track", "kaha hai", "check progress", "status", "dekhe"]):
-        return {
-            "reply": "To track your grievance: Visit the 'Track Complaint' tab and input your ticket token (e.g. GRV-2026-15011). You can review real-time milestone transitions, assigned officer details, live SLA countdown, and download official settlement letters.",
-                "response": "To track your grievance: Visit the 'Track Complaint' tab and input your ticket token (e.g. GRV-2026-15011). You can review real-time milestone transitions, assigned officer details, live SLA countdown, and download official settlement letters."
-        }
+    if any(k in q for k in ["track", "kaha hai", "status", "dekhe"]):
+        msg = "Enter your token (e.g. GRV-2026-00001) on the Track Complaint page to see live milestones, officer assignment, and download your statutory PDF receipt."
+        return {"reply": msg, "response": msg, "actions": [{"label": "Open Track Page", "path": "/track"}]}
 
-    # 11. Credit Card disputes & Fraud
-    if any(k in q for k in ["credit card", "fraud", "unauthorized", "chargeback", "dhokha", "cut gaye"]):
-        return {
-            "reply": "For unauthorized credit card transactions or double billing: Lodge an emergency dispute under 'Card Disputes Team' immediately. Attach your card statement showing the disputed debit. Under RBI zero-liability rules, if reported within 3 days, customer liability is zero and the bank must issue a provisional credit.",
-                "response": "For unauthorized credit card transactions or double billing: Lodge an emergency dispute under 'Card Disputes Team' immediately. Attach your card statement showing the disputed debit. Under RBI zero-liability rules, if reported within 3 days, customer liability is zero and the bank must issue a provisional credit."
-        }
+    if any(k in q for k in ["login", "2fa", "mfa", "otp", "password", "admin", "officer"]):
+        msg = "Customers can sign in or register on the Login page (and verify via mobile OTP). Bank Sub-Admins & RBI Regulators use 2-step password + RFC 6238 TOTP authentication."
+        return {"reply": msg, "response": msg, "actions": [{"label": "Go to Login", "path": "/login"}]}
 
-    # 12. Loans and NOC releases
-    if any(k in q for k in ["loan", "noc", "foreclosure", "cibil", "credit score"]):
-        return {
-            "reply": "For loan foreclosure and document delays: Once full repayment is completed, RBI guidelines mandate that banks must return original property/vehicle deeds and issue an NOC within 30 days. Delays attract compensation of ₹5,000 per 30-day delay cycle. File under 'Loan Servicing Team' with your final clearance receipt.",
-                "response": "For loan foreclosure and document delays: Once full repayment is completed, RBI guidelines mandate that banks must return original property/vehicle deeds and issue an NOC within 30 days. Delays attract compensation of ₹5,000 per 30-day delay cycle. File under 'Loan Servicing Team' with your final clearance receipt."
-        }
+    # 6. Dynamic Knowledge Base Search fallback
+    words = [w for w in re.findall(r'[a-z]{4,}', q) if w not in {"what", "how", "help", "tell", "about", "this", "with", "that"}]
+    if words:
+        kb_hit = db.query(KnowledgeBaseArticle).filter(KnowledgeBaseArticle.title.ilike(f"%{words[0]}%")).first()
+        if kb_hit:
+            msg = f"From Banking SOP ({kb_hit.title}): {kb_hit.content[:240]}..."
+            return {"reply": msg, "response": msg, "actions": [{"label": "Submit Complaint", "path": "/submit"}]}
 
-    # Default fallback explaining the platform
+    msg = "I'm your GrievanceIQ AI Co-Pilot! Try asking: 'My SBI UPI ₹4500 failed', 'Status of GRV-2026-00001', 'How is HDFC performing?', or 'What are RBI TAT compensation rules?'"
     return {
-        "reply": "I am Nova, your GrievanceIQ Autonomous Sentinel. You can ask me anything about filing complaints, checking RBI turnaround times and compensation rules, tracking specific tokens (like GRV-2026-15011), portal login credentials, or using our What-If simulation engine. How can I assist you further?",
-                "response": "I am Nova, your GrievanceIQ Autonomous Sentinel. You can ask me anything about filing complaints, checking RBI turnaround times and compensation rules, tracking specific tokens (like GRV-2026-15011), portal login credentials, or using our What-If simulation engine. How can I assist you further?"
+        "reply": msg,
+        "response": msg,
+        "actions": [
+            {"label": "File a Complaint", "path": "/submit"},
+            {"label": "Track Token", "path": "/track"}
+        ]
     }

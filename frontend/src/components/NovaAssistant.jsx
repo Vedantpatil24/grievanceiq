@@ -1,12 +1,15 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { Bot, X, Send, Sparkles } from 'lucide-react';
 
 export default function NovaAssistant() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState([
     {
       sender: 'nova',
-      text: "Namaste! I am Nova, your GrievanceIQ Autonomous AI Sentinel. How can I assist you with filing, tracking, or resolving your banking dispute today?"
+      text: "Namaste! I am your GrievanceIQ AI Co-Pilot. Describe a banking issue (even in Hinglish), ask for live bank rankings, or enter a token like GRV-2026-00001."
     }
   ]);
   const [input, setInput] = useState('');
@@ -43,11 +46,19 @@ export default function NovaAssistant() {
       const res = await fetch('/api/ai/assistant-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: query })
+        body: JSON.stringify({
+          query: query,
+          history: newMsgs.slice(-6),
+          current_page: location.pathname
+        })
       });
       if (!res.ok) throw new Error('API failed');
       const data = await res.json();
-      setMessages([...newMsgs, { sender: 'nova', text: data.reply || "I am processing your grievance inquiry." }]);
+      setMessages([...newMsgs, {
+        sender: 'nova',
+        text: data.reply || "I am processing your grievance inquiry.",
+        actions: Array.isArray(data.actions) ? data.actions : []
+      }]);
     } catch (err) {
       const q = query.toLowerCase();
       let reply = "GrievanceIQ is an AI-powered financial dispute redressal platform compliant with RBI regulations. You can submit complaints, track live audit trails, verify evidence with OCR, and simulate operational staffing across Indian banking institutions.";
@@ -357,8 +368,8 @@ export default function NovaAssistant() {
                 boxShadow: '0 0 6px #22c55e'
               }}></div>
               <div>
-                <div style={{ fontSize: '0.9rem', fontWeight: '700' }}>Nova AI Sentinel</div>
-                <div style={{ fontSize: '0.72rem', color: '#93c5fd' }}>RBI Redressal Autonomous Bot</div>
+                <div style={{ fontSize: '0.9rem', fontWeight: '700' }}>GrievanceIQ AI Co-Pilot</div>
+                <div style={{ fontSize: '0.72rem', color: '#93c5fd' }}>Interactive RBI Triage Assistant</div>
               </div>
             </div>
             <button
@@ -410,6 +421,29 @@ export default function NovaAssistant() {
                   wordBreak: 'break-word'
                 }}>
                   {m.text}
+                  {m.actions && m.actions.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                      {m.actions.map((act, aIdx) => (
+                        <button
+                          key={aIdx}
+                          type="button"
+                          onClick={() => { setIsOpen(false); navigate(act.path); }}
+                          style={{
+                            background: '#eff6ff',
+                            color: '#1e40af',
+                            border: '1px solid #bfdbfe',
+                            borderRadius: '14px',
+                            padding: '3px 10px',
+                            fontSize: '0.72rem',
+                            fontWeight: '700',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {act.label} →
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
