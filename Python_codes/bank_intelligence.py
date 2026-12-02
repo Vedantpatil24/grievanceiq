@@ -97,12 +97,18 @@ def detect_early_warnings(db: Session, company_id: int = None) -> list:
     now = datetime.utcnow()
     seven_days_ago = now - timedelta(days=7)
 
-    recent_complaints = db.query(Complaint).filter(Complaint.created_at >= seven_days_ago).all()
+    q_recent = db.query(Complaint).filter(Complaint.created_at >= seven_days_ago)
+    if company_id is not None:
+        q_recent = q_recent.filter(Complaint.company_id == company_id)
+    recent_complaints = q_recent.all()
     total_recent = len(recent_complaints)
 
     if total_recent == 0:
-        # Fallback to realistic systemic indicators based on all records
-        all_c = db.query(Complaint).all()
+        # Fallback to realistic systemic indicators based on all records (scoped to bank if provided)
+        q_all = db.query(Complaint)
+        if company_id is not None:
+            q_all = q_all.filter(Complaint.company_id == company_id)
+        all_c = q_all.all()
         total_recent = len(all_c)
         recent_complaints = all_c
 

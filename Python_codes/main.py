@@ -155,6 +155,49 @@ with SessionLocal() as _boot_db:
             _boot_db.add(User(username=_un, email=_em, hashed_password=_hpw, full_name=_fn, role=_rl, company_id=_cid, department_id=_did, mfa_enabled=_mfa, mfa_secret=_sec, is_active=True))
         _boot_db.commit()
 
+    # Ensure every one of the 6 core banks has a bank_admin and all 5 operational departments have a dedicated officer
+    _core_banks = [
+        ("sbi", "State Bank%"), ("hdfc", "HDFC%"), ("icici", "ICICI%"),
+        ("axis", "Axis%"), ("pnb", "Punjab National%"), ("bob", "Bank of Baroda%")
+    ]
+    _core_depts = _boot_db.query(Department).order_by(Department.department_id).limit(5).all()
+    _staff_added = False
+    for _slug, _pattern in _core_banks:
+        _comp = _boot_db.query(Company).filter(Company.company_name.ilike(_pattern)).first()
+        if not _comp:
+            continue
+        _adm_un = f"admin_{_slug}"
+        if not _boot_db.query(User).filter(User.username == _adm_un).first():
+            _hpw = bcrypt.hashpw(f"Admin@{_slug}2026".encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+            _boot_db.add(User(
+                username=_adm_un, email=f"nodal.{_slug}@grievanceiq.in", hashed_password=_hpw,
+                full_name=f"{_slug.upper()} Grievance Redressal Head", role="bank_admin",
+                company_id=_comp.company_id, department_id=None, mfa_enabled=True,
+                mfa_secret=encrypt_mfa_secret(pyotp.random_base32()), is_active=True
+            ))
+            _staff_added = True
+        for _d in _core_depts:
+            _has_off = _boot_db.query(User).filter(
+                User.company_id == _comp.company_id,
+                User.department_id == _d.department_id,
+                User.role.in_(["officer", "staff"]),
+                User.is_active == True
+            ).first()
+            if not _has_off:
+                _dslug = _d.department_name.split()[0].lower()
+                _off_un = f"{_slug}_officer_{_dslug}_{_d.department_id}"
+                if not _boot_db.query(User).filter(User.username == _off_un).first():
+                    _hpw = bcrypt.hashpw(f"Officer@{_slug}2026".encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+                    _boot_db.add(User(
+                        username=_off_un, email=f"officer.{_slug}.{_dslug}@grievanceiq.in", hashed_password=_hpw,
+                        full_name=f"{_slug.upper()} {_d.department_name} Officer", role="officer",
+                        company_id=_comp.company_id, department_id=_d.department_id, mfa_enabled=False, is_active=True
+                    ))
+                    _staff_added = True
+    if _staff_added:
+        _boot_db.commit()
+        _boot_db.commit()
+
 # DB Dependencies (Primary for writes/transactional reads; Read Replica for heavy analytics)
 def get_db():
     db = SessionLocal()
@@ -222,6 +265,27 @@ def get_current_user(request: Request, token: Optional[str] = Depends(oauth2_sch
     if user is None:
         raise HTTPException(status_code=401, detail="User not found")
     return user
+
+def get_optional_user(request: Request, token: Optional[str] = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> Optional[User]:
+    tok = token or request.cookies.get("grievanceiq_session")
+    if not tok:
+        return None
+    try:
+        payload = jwt.decode(tok, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("scope") == "mfa_pending":
+            return None
+        username = payload.get("sub")
+        if not username:
+            return None
+        return db.query(User).filter(User.username == username).first()
+    except JWTError:
+        return None
+
+def _scoped_company_id(user: Optional[User], requested_company_id: Optional[int] = None) -> Optional[int]:
+    """Enforces strict multi-tenant isolation: bank staff/admins are locked to their own company_id."""
+    if user and user.role in ("bank_admin", "officer", "staff") and user.company_id:
+        return user.company_id
+    return requested_company_id
 
 
 # =============================================================
@@ -489,16 +553,16 @@ def build_statutory_pdf_receipt(complaint, bank_name="Bank of Baroda"):
 
 
 # =============================================================
-# NOVA-AI SENTINEL AUTONOMOUS RESOLVER (< 30s SLA ENGINE)
+# AI CO-PILOT ASSISTIVE PRE-TRIAGE ENGINE (RBI HITL)
 # =============================================================
 
 def auto_resolve_complaint_core(token: str) -> bool:
     """
-    Autonomously resolves an open/bot_processing complaint within 20-30 seconds.
-    - Updates complaint status to 'resolved' and resolution_mode to 'BOT'
-    - Creates Resolution record with generated settlement proof receipt file
+    Drafts an RBI HITL settlement proposal for an open/bot_processing complaint.
+    - Updates complaint status to 'resolution_proposed' and routes to a Human Officer
+    - Creates Resolution draft record with generated brief
     - Adds StatusHistory and customer Notification
-    - Returns True if resolved, False if skipped
+    - Returns True if drafted, False if skipped
     """
     db = SessionLocal()
     try:
@@ -530,7 +594,7 @@ def auto_resolve_complaint_core(token: str) -> bool:
         
         complaint.resolution_notes = (
             f"Drafted Assessment ({service} | {ref_val} | INR {amt_val:,.2f} at {bank_name}):\n"
-            f"Findings: Nova-AI completed pre-triage ledger check under {tat_rule}.\n"
+            f"Findings: GrievanceIQ AI Co-Pilot completed pre-triage ledger check under {tat_rule}.\n"
             f"Remedy Draft: {comp_rule} rule mapped. Pending mandatory Human Officer & Checker sign-off per RBI HITL guidelines."
         )
         
@@ -541,7 +605,7 @@ def auto_resolve_complaint_core(token: str) -> bool:
         proof_filepath = os.path.join(proof_dir, proof_filename)
         
         receipt_content = f"""=======================================================
-GRIEVANCEIQ - NOVA-AI DRAFT SETTLEMENT BRIEF (HITL)
+GRIEVANCEIQ - AI CO-PILOT DRAFT SETTLEMENT BRIEF (HITL)
 =======================================================
 Complaint Token   : {complaint.token}
 Drafted Date      : {now.strftime('%Y-%m-%d %H:%M:%S UTC')}
@@ -549,7 +613,7 @@ Institution       : {bank_name}
 Service Category  : {service}
 Disputed Amount   : INR {amt_val:,.2f}
 Reference ID / UTR: {ref_val}
-Triage Engine     : Nova-AI Sentinel (Assistive Triage)
+Triage Engine     : GrievanceIQ AI Co-Pilot (Assistive Triage)
 Workflow State    : RESOLUTION PROPOSED — PENDING HUMAN APPROVAL
 Statutory Rule    : {tat_rule}
 Remedy Guarantee  : {comp_rule}
@@ -581,9 +645,9 @@ Switch Trace Code : NPCI-RECON-DRAFT-{complaint.token[-6:].upper()}
             complaint_id=complaint.complaint_id,
             old_status=old_status,
             new_status="resolution_proposed",
-            changed_by="Nova-AI Sentinel (HITL)",
+            changed_by="AI Co-Pilot (HITL)",
             changed_at=now,
-            comment="AI drafted settlement proposal under 30s and routed to Human Officer for mandatory RBI sign-off."
+            comment="AI Co-Pilot drafted settlement proposal and routed to Human Officer for mandatory RBI sign-off."
         ))
         
         # Log Audit Event
@@ -603,7 +667,7 @@ Switch Trace Code : NPCI-RECON-DRAFT-{complaint.token[-6:].upper()}
             recipient_type="customer",
             notification_type="STATUS_UPDATE",
             title="AI Assessment Drafted — Routed to Bank Officer",
-            body=f"Your complaint {complaint.token} has been successfully resolved in under 30 seconds. Statutory reversal protocol initiated."
+            body=f"Your complaint {complaint.token} has been pre-triaged by AI Co-Pilot and routed to your bank's Nodal Officer for RBI HITL review."
         )
         
         db.commit()
@@ -611,7 +675,7 @@ Switch Trace Code : NPCI-RECON-DRAFT-{complaint.token[-6:].upper()}
         return True
     except Exception as e:
         db.rollback()
-        print(f"[Nova-AI Auto-Resolver] Error resolving complaint {token}: {e}")
+        print(f"[AI Co-Pilot HITL] Error drafting complaint {token}: {e}")
         return False
     finally:
         db.close()
@@ -1001,10 +1065,10 @@ async def submit_complaint(
         "priority": ml_res["priority"]
     })
 
-    # Trigger background 20-second autonomous resolution ONLY for BOT-eligible complaints
+    # Trigger background AI HITL draft proposal ONLY for BOT-eligible complaints
     if not requires_human_officer:
         def _run_delayed_resolution(t_token: str):
-            time.sleep(20)
+            time.sleep(5)
             auto_resolve_complaint_core(t_token)
 
         threading.Thread(target=_run_delayed_resolution, args=(token,), daemon=True).start()
@@ -1070,9 +1134,9 @@ def handle_customer_decision(token: str, payload: CustomerDecisionIn, db: Sessio
         tat_rule = "T+1 day (RBI DPSS.CO.PD No.629/2019-20)" if ("upi" in service.lower() or "imps" in service.lower()) else ("T+5 days (RBI ATM Guidelines)" if "atm" in service.lower() else "Within 72 Hours")
         comp_rule = "Rs 100/day statutory compensation" if ("upi" in service.lower() or "atm" in service.lower()) else "Statutory redressal guarantee"
         complaint.resolution_notes = (
-            f"Dear Customer, your dispute regarding {service} ({ref_val}) of INR {amt_val:,.2f} at {bank_name} has been autonomously resolved by Nova-AI Sentinel. "
+            f"Dear Customer, your dispute regarding {service} ({ref_val}) of INR {amt_val:,.2f} at {bank_name} has been resolved via AI-Assisted Customer Self-Closure. "
             f"Findings: Verified against inter-bank clearing ledgers. "
-            f"Remedy: Automated reversal protocol initiated under {tat_rule}. If credit is delayed beyond prescribed TAT, you are entitled to {comp_rule}. "
+            f"Remedy: Reversal guidance issued under {tat_rule}. If credit is delayed beyond prescribed TAT, you are entitled to {comp_rule}. "
             + (f"Note: {payload.feedback_notes}" if payload.feedback_notes else "Settlement memorandum issued.")
         )
         complaint.updated_at = now
@@ -1526,20 +1590,20 @@ def get_ai_audit_trace(token: str, db: Session = Depends(get_db)):
         f"Dear Customer,\n\n"
         f"We have thoroughly investigated your grievance concerning {bank} for {service} "
         f"(Reference ID: {ref_id}) involving a disputed sum of INR {amount:,.2f}.\n\n"
-        f"🔍 Findings: Our autonomous banking reconciliation engine identified that {root_cause} "
+        f"🔍 Findings: Our AI-assisted banking reconciliation engine identified that {root_cause} "
         f"Your submitted evidence and transaction timestamp were verified with a {v_score}/100 validity confidence.\n\n"
         f"🛡️ Action Taken: {remedy_action}\n\n"
         f"⚖️ Statutory Protection: Under {rbi_rule}, your bank is legally mandated to complete the reversal within "
         f"{tat_window}. If your account is not credited within this regulatory window, the bank must automatically pay "
         f"statutory compensation of {compensation} directly into your bank account.\n\n"
-        f"Sincerely,\nNova-AI Sentinel — Autonomous Banking Dispute Resolution Desk"
+        f"Sincerely,\nGrievanceIQ AI Co-Pilot — Assistive Banking Dispute Desk"
     )
 
     return {
         "token": complaint.token,
         "resolution_mode": "BOT" if complaint.resolution_mode != "HUMAN" else "HUMAN",
         "is_ai_resolved": complaint.resolution_mode == "BOT",
-        "assigned_entity": "Nova-AI Sentinel (Automated Settlement Desk)",
+        "assigned_entity": "GrievanceIQ AI Co-Pilot (HITL Officer Desk)",
         "step_1_narrative_analysis": {
             "title": "1. NLP Intent & Narrative Comprehension",
             "detected_intent": complaint.service_type or "Banking Dispute",
@@ -2133,7 +2197,18 @@ def get_admin_audit_logs(
     db: Session = Depends(get_read_db),
     current_user: User = Depends(get_current_user)
 ):
-    logs = db.query(AuditLog).order_by(AuditLog.log_id.desc()).limit(100).all()
+    if current_user.role not in ["admin", "bank_admin", "officer", "staff"]:
+        raise HTTPException(status_code=403, detail="Admin or officer access required")
+    cid = _scoped_company_id(current_user)
+    if cid:
+        # Restrict audit logs strictly to this bank's complaints or its own users
+        bank_tokens = db.query(Complaint.token).filter(Complaint.company_id == cid).subquery()
+        bank_uids = db.query(User.user_id).filter(User.company_id == cid).subquery()
+        logs = db.query(AuditLog).filter(
+            (AuditLog.entity_id.in_(bank_tokens)) | (AuditLog.actor_id.in_(bank_uids))
+        ).order_by(AuditLog.log_id.desc()).limit(100).all()
+    else:
+        logs = db.query(AuditLog).order_by(AuditLog.log_id.desc()).limit(100).all()
     return [{
         "log_id": l.log_id,
         "timestamp": l.timestamp.isoformat(),
@@ -2269,17 +2344,23 @@ def list_bank_employees(
 # =============================================================
 
 @app.get("/api/analytics/overview")
-def get_analytics_overview(db: Session = Depends(get_read_db)):
+def get_analytics_overview(
+    db: Session = Depends(get_read_db),
+    current_user: Optional[User] = Depends(get_optional_user)
+):
     from sqlalchemy import case as sa_case
-    # Single-pass aggregation — replaces 8 sequential queries
-    row = db.query(
+    cid = _scoped_company_id(current_user)
+    q = db.query(
         func.count(Complaint.complaint_id).label("total"),
         func.count(sa_case((Complaint.status == "resolved", 1))).label("resolved"),
         func.count(sa_case((Complaint.resolution_mode == "BOT", 1))).label("bot_resolved"),
         func.count(sa_case((Complaint.resolution_mode == "HUMAN", 1))).label("human_resolved"),
         func.count(sa_case((Complaint.status.in_(["escalated", "in_progress", "reopened"]), 1))).label("escalated"),
         func.avg(Complaint.validity_score).label("avg_score"),
-    ).first()
+    )
+    if cid:
+        q = q.filter(Complaint.company_id == cid)
+    row = q.first()
     total         = row.total or 0
     resolved      = row.resolved or 0
     bot_resolved  = row.bot_resolved or 0
@@ -2287,17 +2368,23 @@ def get_analytics_overview(db: Session = Depends(get_read_db)):
     escalated     = row.escalated or 0
     avg_score     = row.avg_score or 0
 
-    avg_feedback = db.query(func.avg(Feedback.rating)).scalar() or 0
+    if cid:
+        avg_feedback = db.query(func.avg(Feedback.rating)).join(Complaint, Feedback.complaint_id == Complaint.complaint_id).filter(Complaint.company_id == cid).scalar() or 0
+    else:
+        avg_feedback = db.query(func.avg(Feedback.rating)).scalar() or 0
 
-    # Deflection rate: proportion resolved by Tier-1 Bot
+    # Deflection rate: proportion assisted by Tier-1 AI Co-Pilot
     bot_deflection_rate = round((bot_resolved / max(total, 1)) * 100, 1)
 
-    # Single-pass user counts
-    user_row = db.query(
+    # Single-pass user counts (scoped for bank admins)
+    uq = db.query(
         func.count(User.user_id).label("total"),
         func.count(sa_case((User.role == "customer", 1))).label("customers"),
-        func.count(sa_case((User.role.in_(["admin", "officer", "staff"]), 1))).label("admins"),
-    ).first()
+        func.count(sa_case((User.role.in_(["admin", "bank_admin", "officer", "staff"]), 1))).label("admins"),
+    )
+    if cid:
+        uq = uq.filter((User.company_id == cid) | (User.role == "customer"))
+    user_row = uq.first()
     total_users     = user_row.total or 0
     total_customers = user_row.customers or 0
     total_admins    = user_row.admins or 0
@@ -2326,27 +2413,35 @@ def get_analytics_overview(db: Session = Depends(get_read_db)):
     }
 
 @app.get("/api/analytics/trends")
-def get_analytics_trends(db: Session = Depends(get_read_db)):
-    # Complaints by department
-    dept_stats = db.query(
+def get_analytics_trends(
+    db: Session = Depends(get_read_db),
+    current_user: Optional[User] = Depends(get_optional_user)
+):
+    cid = _scoped_company_id(current_user)
+    dq = db.query(
         Department.department_name,
         func.count(Complaint.complaint_id).label('cnt')
-    ).join(Complaint, Department.department_id == Complaint.department_id)\
-     .group_by(Department.department_name)\
+    ).join(Complaint, Department.department_id == Complaint.department_id)
+    if cid:
+        dq = dq.filter(Complaint.company_id == cid)
+    dept_stats = dq.group_by(Department.department_name)\
      .having(func.count(Complaint.complaint_id) > 0).all()
 
-    # Complaints by priority
-    pri_stats = db.query(
+    pq = db.query(
         Complaint.priority,
         func.count(Complaint.complaint_id)
-    ).group_by(Complaint.priority).all()
+    )
+    if cid:
+        pq = pq.filter(Complaint.company_id == cid)
+    pri_stats = pq.group_by(Complaint.priority).all()
 
-    # Complaints by company
-    bank_stats = db.query(
+    bq = db.query(
         Company.company_name,
         func.count(Complaint.complaint_id).label('cnt')
-    ).join(Complaint, Company.company_id == Complaint.company_id)\
-     .group_by(Company.company_name)\
+    ).join(Complaint, Company.company_id == Complaint.company_id)
+    if cid:
+        bq = bq.filter(Complaint.company_id == cid)
+    bank_stats = bq.group_by(Company.company_name)\
      .having(func.count(Complaint.complaint_id) > 0)\
      .order_by(func.count(Complaint.complaint_id).desc()).limit(10).all()
 
@@ -2972,41 +3067,48 @@ def get_investigation_notes(
 # =============================================================
 
 @app.get("/api/analytics/ai-performance")
-def get_ai_performance_metrics(db: Session = Depends(get_read_db)):
+def get_ai_performance_metrics(
+    db: Session = Depends(get_read_db),
+    current_user: User = Depends(get_current_user)
+):
     """
-    Returns granular data metrics on all complaints resolved by AI vs Human.
+    Returns granular RBI HITL AI Co-Pilot metrics, strictly tenant-scoped for bank admins/officers.
     """
-    from create_db import Complaint, Company, Department, Resolution
+    if current_user.role not in ["admin", "bank_admin", "officer", "staff"]:
+        raise HTTPException(status_code=403, detail="Admin or officer access required")
 
-    # Total counts
-    total_complaints = db.query(Complaint).count()
-    bot_resolved_complaints = db.query(Complaint).filter(Complaint.resolution_mode == "BOT").all()
+    cid = _scoped_company_id(current_user)
+    base_q = db.query(Complaint)
+    if cid:
+        base_q = base_q.filter(Complaint.company_id == cid)
+
+    total_complaints = base_q.count()
+    bot_resolved_complaints = base_q.filter(Complaint.resolution_mode == "BOT").all()
     bot_resolved_count = len(bot_resolved_complaints)
-    human_resolved_count = db.query(Complaint).filter(Complaint.resolution_mode == "HUMAN").count()
+    human_resolved_count = base_q.filter(Complaint.resolution_mode == "HUMAN").count()
 
-    # Calculate average validity and accuracy
     bot_scores = [c.validity_score for c in bot_resolved_complaints if c.validity_score is not None]
     avg_bot_validity = round(sum(bot_scores) / len(bot_scores), 1) if bot_scores else 88.5
 
-    # Breakdown by category
     category_counts = {}
+    branch_counts = {}
+    bank_counts = {}
     for c in bot_resolved_complaints:
         cat = c.service_type or "General Dispute"
         category_counts[cat] = category_counts.get(cat, 0) + 1
-
-    by_category_list = [{"category": k, "count": v} for k, v in sorted(category_counts.items(), key=lambda x: x[1], reverse=True)]
-
-    # Breakdown by bank
-    bank_counts = {}
-    for c in bot_resolved_complaints:
+        dept_label = c.department.department_name if c.department else "General Branch Desk"
+        branch_counts[dept_label] = branch_counts.get(dept_label, 0) + 1
         b_name = c.company.company_name if c.company else "Unknown Bank"
         bank_counts[b_name] = bank_counts.get(b_name, 0) + 1
 
-    by_bank_list = [{"bank": k, "count": v} for k, v in sorted(bank_counts.items(), key=lambda x: x[1], reverse=True)]
+    by_category_list = [{"category": k, "count": v} for k, v in sorted(category_counts.items(), key=lambda x: x[1], reverse=True)]
+    by_branch_list = [{"bank": k, "branch": k, "count": v} for k, v in sorted(branch_counts.items(), key=lambda x: x[1], reverse=True)]
+    by_bank_list = by_branch_list if cid else [{"bank": k, "count": v} for k, v in sorted(bank_counts.items(), key=lambda x: x[1], reverse=True)]
 
-    # Full details of all bot-resolved tickets (capped at latest 100 for swift rendering)
     resolved_tickets = []
     for c in bot_resolved_complaints[-100:]:
+        raw_notes = c.resolution_notes or "AI-assisted statutory redressal brief — verified under RBI HITL guidelines."
+        clean_notes = raw_notes.replace("Nova-AI Sentinel", "GrievanceIQ AI Co-Pilot").replace("autonomously resolved", "pre-triaged for human officer review").replace("Autonomous statutory", "AI-assisted statutory")
         resolved_tickets.append({
             "complaint_id": c.complaint_id,
             "token": c.token,
@@ -3019,21 +3121,23 @@ def get_ai_performance_metrics(db: Session = Depends(get_read_db)):
             "status": c.status,
             "resolution_mode": "HUMAN" if c.assigned_officer else "BOT",
             "resolved_at": c.resolved_at.isoformat() if c.resolved_at else (c.created_at.isoformat() if c.created_at else None),
-            "execution_duration_sec": 24, # Sub-30s automated TAT
-            "resolution_notes": c.resolution_notes or "Autonomous statutory redressal memorandum applied under RBI master direction."
+            "execution_duration_label": "HITL Assisted",
+            "resolution_notes": clean_notes
         })
 
     return {
+        "scoped_to_bank": bool(cid),
         "summary": {
             "total_complaints": total_complaints,
             "total_ai_resolved": bot_resolved_count,
             "total_human_resolved": human_resolved_count,
             "ai_resolution_share_pct": round((bot_resolved_count / max(total_complaints, 1)) * 100, 1),
             "avg_ai_validity_accuracy": avg_bot_validity,
-            "avg_resolution_speed": "< 30 Seconds",
+            "avg_resolution_speed": "HITL Officer Sign-Off",
             "ai_accuracy_baseline": "94.8%"
         },
         "by_category": by_category_list,
+        "by_branch": by_branch_list,
         "by_bank": by_bank_list,
         "resolved_tickets": resolved_tickets
     }
@@ -3042,25 +3146,27 @@ def get_ai_performance_metrics(db: Session = Depends(get_read_db)):
 @app.post("/api/analytics/ai-resolve-batch")
 def ai_resolve_batch(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """
-    Picks up to 8 pending complaints with high bot_confidence and marks them BOT-resolved.
-    Called by the Nova-AI Refresh button to show live AI resolution activity.
+    Picks up to 8 pending complaints (scoped to user's bank) and drafts HITL AI proposals.
     """
     import random
-    from datetime import datetime
+    if current_user.role not in ["admin", "bank_admin", "officer", "staff"]:
+        raise HTTPException(status_code=403, detail="Admin or officer access required")
+    cid = _scoped_company_id(current_user)
 
-    # Find pending complaints that are suitable for bot resolution
-    candidates = db.query(Complaint).filter(
+    cand_q = db.query(Complaint).filter(
         Complaint.status == "pending",
         Complaint.resolution_mode != "BOT"
-    ).limit(10).all()
+    )
+    if cid:
+        cand_q = cand_q.filter(Complaint.company_id == cid)
+    candidates = cand_q.limit(10).all()
 
     if not candidates:
-        # Try reopened as fallback
-        candidates = db.query(Complaint).filter(
-            Complaint.status == "reopened"
-        ).limit(5).all()
+        fb_q = db.query(Complaint).filter(Complaint.status == "reopened")
+        if cid:
+            fb_q = fb_q.filter(Complaint.company_id == cid)
+        candidates = fb_q.limit(5).all()
 
-    # Pick a random subset of 3-8
     batch_size = min(len(candidates), random.randint(3, 8))
     selected = random.sample(candidates, batch_size) if len(candidates) >= batch_size else candidates
 
@@ -3079,7 +3185,10 @@ def ai_resolve_batch(db: Session = Depends(get_db), current_user: User = Depends
 
     db.commit()
 
-    new_bot_count = db.query(Complaint).filter(Complaint.resolution_mode == "BOT").count()
+    count_q = db.query(Complaint).filter(Complaint.resolution_mode == "BOT")
+    if cid:
+        count_q = count_q.filter(Complaint.company_id == cid)
+    new_bot_count = count_q.count()
 
     return {
         "message": f"AI Co-Pilot pre-triaged {len(resolved_now)} complaints for faster human officer resolution.",
@@ -3091,28 +3200,40 @@ def ai_resolve_batch(db: Session = Depends(get_db), current_user: User = Depends
 @app.get("/api/intelligence/bank-leaderboard")
 def get_bank_performance_leaderboard(
     month: Optional[str] = Query(None, description="Filter ranking by YYYY-MM"),
-    db: Session = Depends(get_read_db)
+    db: Session = Depends(get_read_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
-    Returns dynamic monthly Bank Performance Leaderboard ranking institutions
-    on grievance resolution rate, SLA compliance, TAT, and health score index.
+    Returns dynamic monthly Bank Performance Leaderboard (RBI Super-Admin only).
     """
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Bank Leaderboard is restricted to RBI Super-Admin only.")
     return get_bank_leaderboard(db, selected_month=month)
 
 @app.get("/api/intelligence/bank-health")
-def get_bank_health(db: Session = Depends(get_read_db)):
+def get_bank_health(
+    db: Session = Depends(get_read_db),
+    current_user: Optional[User] = Depends(get_optional_user)
+):
     from sqlalchemy import case as sa_case
-    row = db.query(
+    cid = _scoped_company_id(current_user)
+    hq = db.query(
         func.count(Complaint.complaint_id).label("total"),
         func.count(sa_case((Complaint.status == "resolved", 1))).label("resolved"),
         func.count(sa_case((Complaint.status == "reopened", 1))).label("reopened"),
         func.count(sa_case((Complaint.sla_breached == True, 1))).label("breached")
-    ).first()
+    )
+    if cid:
+        hq = hq.filter(Complaint.company_id == cid)
+    row = hq.first()
     total = row.total or 0
     resolved = row.resolved or 0
     reopened = row.reopened or 0
     breached = row.breached or 0
-    avg_rating = db.query(func.avg(Feedback.rating)).scalar() or 4.2
+    if cid:
+        avg_rating = db.query(func.avg(Feedback.rating)).join(Complaint, Feedback.complaint_id == Complaint.complaint_id).filter(Complaint.company_id == cid).scalar() or 4.2
+    else:
+        avg_rating = db.query(func.avg(Feedback.rating)).scalar() or 4.2
 
     res_rate = resolved / max(total, 1)
     sla_comp = (total - breached) / max(total, 1)
@@ -3132,7 +3253,7 @@ def get_bank_health(db: Session = Depends(get_read_db)):
         "reopen_rate": round(reopen_rate, 3)
     }
 
-    warnings = detect_early_warnings(db)
+    warnings = detect_early_warnings(db, company_id=cid)
     recommendations = generate_management_recommendations(health_metrics, warnings)
 
     return {
@@ -3149,19 +3270,27 @@ class SimulationIn(BaseModel):
     volume_change_pct: float = 0.0
 
 @app.post("/api/intelligence/what-if-simulation")
-def get_what_if_simulation(payload: SimulationIn, db: Session = Depends(get_db)):
+def get_what_if_simulation(
+    payload: SimulationIn,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user)
+):
     """
     Bank & Department-aware What-If Resource Simulation using real DB operational data.
+    Strictly scoped to the authenticated Bank Admin's own company_id.
     """
     from create_db import Complaint, User, Department, Company
     
     dept_name = "All Departments"
     bank_name = "All Banks"
+    effective_company_id = _scoped_company_id(current_user, payload.company_id)
+    if current_user and current_user.role in ("bank_admin", "officer", "staff") and payload.company_id and payload.company_id != current_user.company_id:
+        raise HTTPException(status_code=403, detail="Cross-bank simulation is forbidden. You may only simulate your own bank.")
     
     q = db.query(Complaint)
-    if payload.company_id:
-        q = q.filter(Complaint.company_id == payload.company_id)
-        bank = db.query(Company).filter(Company.company_id == payload.company_id).first()
+    if effective_company_id:
+        q = q.filter(Complaint.company_id == effective_company_id)
+        bank = db.query(Company).filter(Company.company_id == effective_company_id).first()
         if bank:
             bank_name = bank.company_name
     if payload.department_id:
@@ -3171,6 +3300,8 @@ def get_what_if_simulation(payload: SimulationIn, db: Session = Depends(get_db))
             dept_name = dept.department_name
     
     wq = db.query(User).filter(User.role.in_(["officer", "staff"]), User.is_active == True)
+    if effective_company_id:
+        wq = wq.filter(User.company_id == effective_company_id)
     if payload.department_id:
         wq = wq.filter(User.department_id == payload.department_id)
     current_workers = max(wq.count(), 1)
@@ -3259,22 +3390,28 @@ def get_what_if_simulation(payload: SimulationIn, db: Session = Depends(get_db))
     }
 
 @app.get("/api/intelligence/simulation-context")
-def get_simulation_context(db: Session = Depends(get_db)):
+def get_simulation_context(
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user)
+):
     """
     Returns dynamic dropdown options and real operational data to pre-fill the What-If simulator.
-    Optimized: Replaced 50+ sequential queries with 3 single-pass GROUP BY queries.
+    Strictly scoped to the authenticated Bank Admin's own company_id.
     """
     from create_db import Company, Department, Complaint, User
     from sqlalchemy import case as sa_case
 
-    # Query top banks with their aggregate counts in a single query
-    bank_rows = db.query(
+    cid = _scoped_company_id(current_user)
+
+    bq = db.query(
         Company.company_id,
         Company.company_name,
         func.count(Complaint.complaint_id).label("total"),
         func.count(sa_case((Complaint.status.in_(["open", "in_progress", "escalated"]), 1))).label("pending")
-    ).join(Complaint, Company.company_id == Complaint.company_id)\
-     .group_by(Company.company_id, Company.company_name)\
+    ).join(Complaint, Company.company_id == Complaint.company_id)
+    if cid:
+        bq = bq.filter(Company.company_id == cid)
+    bank_rows = bq.group_by(Company.company_id, Company.company_name)\
      .order_by(func.count(Complaint.complaint_id).desc())\
      .limit(10).all()
 
@@ -3288,22 +3425,24 @@ def get_simulation_context(db: Session = Depends(get_db)):
         for r in bank_rows
     ]
 
-    # Department complaint stats in 1 aggregate query
-    dept_rows = db.query(
+    dq = db.query(
         Complaint.department_id,
         func.count(Complaint.complaint_id).label("total"),
         func.count(sa_case((Complaint.status.in_(["open", "in_progress", "escalated"]), 1))).label("pending"),
         func.count(sa_case((Complaint.status.in_(["resolved", "closed"]), 1))).label("resolved")
-    ).filter(Complaint.department_id.isnot(None))\
-     .group_by(Complaint.department_id).all()
+    ).filter(Complaint.department_id.isnot(None))
+    if cid:
+        dq = dq.filter(Complaint.company_id == cid)
+    dept_rows = dq.group_by(Complaint.department_id).all()
     dept_comp_map = {r.department_id: (r.total, r.pending, r.resolved) for r in dept_rows}
 
-    # Department worker counts in 1 query
-    worker_rows = db.query(
+    wq = db.query(
         User.department_id,
         func.count(User.user_id).label("workers")
-    ).filter(User.role.in_(["officer", "staff"]), User.is_active == True)\
-     .group_by(User.department_id).all()
+    ).filter(User.role.in_(["officer", "staff"]), User.is_active == True)
+    if cid:
+        wq = wq.filter(User.company_id == cid)
+    worker_rows = wq.group_by(User.department_id).all()
     worker_map = {r.department_id: r.workers for r in worker_rows}
 
     depts = db.query(Department).all()
@@ -3579,18 +3718,45 @@ class NovaChatInput(BaseModel):
     current_page: Optional[str] = None
 
 @app.post("/api/ai/assistant-chat")
-def nova_assistant_chat(payload: NovaChatInput, db: Session = Depends(get_read_db)):
+def nova_assistant_chat(
+    payload: NovaChatInput,
+    db: Session = Depends(get_read_db),
+    current_user: Optional[User] = Depends(get_optional_user)
+):
     """
-    Interactive GrievanceIQ AI Co-Pilot: performs live ticket lookup, live bank leaderboard stats,
-    real-time ML triage & Vernacular entity extraction on user narratives, KB search, and guided actions.
+    Interactive GrievanceIQ AI Co-Pilot with strict RBI multi-tenant boundaries & secret protection.
     """
     import re
     raw_q = payload.query.strip()
     q = raw_q.lower()
+    cid = _scoped_company_id(current_user)
+    user_bank = (current_user.company.company_name if current_user and current_user.company else "")
+    is_bank_staff = bool(current_user and current_user.role in ("bank_admin", "officer", "staff") and cid)
+
+    # 0. Strict Security & Secret Protection Guard (never reveal credentials, keys, PII dumps, or internal config)
+    if any(k in q for k in ["secret", "password", "api key", "apikey", "mfa_secret", "private key", "jwt", "database dump", "all users", "credentials", "env var", "secret_key", "otp code"]):
+        msg = "Security Policy Violation: I cannot disclose internal credentials, encryption keys, user PII, or system secrets under RBI Cyber Security & DPDP Act 2023 controls."
+        return {"reply": msg, "response": msg, "emotion": "serious", "actions": []}
+
+    # 0b. Strict Cross-Bank Boundary Guard for Bank Admins / Officers
+    if is_bank_staff:
+        bank_aliases = {
+            "sbi": "state bank", "state bank": "state bank",
+            "hdfc": "hdfc", "icici": "icici", "axis": "axis",
+            "pnb": "punjab national", "punjab national": "punjab national",
+            "bob": "baroda", "baroda": "baroda", "kotak": "kotak"
+        }
+        for alias, canonical in bank_aliases.items():
+            if re.search(rf'\b{re.escape(alias)}\b', q) and canonical not in user_bank.lower():
+                msg = f"Access Denied (RBI Multi-Tenant Boundary): As a {user_bank} user, I can only assist with {user_bank} data and RBI regulations. Cross-bank data for other institutions is strictly restricted."
+                return {"reply": msg, "response": msg, "emotion": "serious", "actions": []}
+        if any(k in q for k in ["leaderboard", "best bank", "worst bank", "bank ranking", "other bank", "compare bank"]):
+            msg = f"Access Denied (RBI Multi-Tenant Boundary): Cross-bank rankings and peer bank comparisons are restricted to the RBI Super-Admin Console. Ask me about {user_bank}'s own metrics or RBI guidelines."
+            return {"reply": msg, "response": msg, "emotion": "serious", "actions": []}
 
     # 1. Conversational Greetings, Small Talk, Problem Opening & Gratitude
     if re.search(r'\b(hi|hii+|hello|helo|hey|namaste|good morning|good afternoon|good evening)\b', q) and len(q.split()) <= 5:
-        msg = "Namaste! 👋 Great to see you here. Tell me how I can help — you can describe a banking issue, check a ticket like GRV-2026-00001, or ask for live bank rankings!"
+        msg = "Namaste! 👋 Great to see you here. Tell me how I can help — you can describe a banking issue, check your ticket like GRV-2026-00001, or ask about RBI TAT rules!"
         return {"reply": msg, "response": msg, "emotion": "excited", "actions": [{"label": "File a Complaint", "path": "/submit"}, {"label": "Track Ticket", "path": "/track"}]}
 
     if any(k in q for k in ["how are you", "how r u", "kaise ho", "kya haal", "whats up", "what's up", "kasa ahes"]):
@@ -3598,19 +3764,25 @@ def nova_assistant_chat(payload: NovaChatInput, db: Session = Depends(get_read_d
         return {"reply": msg, "response": msg, "emotion": "happy", "actions": [{"label": "File a Complaint", "path": "/submit"}, {"label": "Track Ticket", "path": "/track"}]}
 
     if any(k in q for k in ["who are you", "what can you do", "your name", "kaun ho", "introduce"]):
-        msg = "I'm Nova, your GrievanceIQ AI Co-Pilot! I can pre-triage your banking complaint (in English or Hinglish), track ticket status, show live RBI bank scores, and explain ₹100/day delay compensation rules."
+        msg = "I'm Nova, your GrievanceIQ AI Co-Pilot! I can pre-triage your banking complaint (in English or Hinglish), track authorized tickets, and explain RBI ₹100/day delay compensation rules."
         return {"reply": msg, "response": msg, "emotion": "wink", "actions": [{"label": "File a Complaint", "path": "/submit"}]}
 
     if any(k in q for k in ["thank", "shukriya", "dhanyawad", "awesome", "nice", "great", "bye"]) and len(q.split()) <= 6:
         msg = "You're very welcome! 😊 Reach out anytime if you want to file, track, or check RBI guidelines for any banking dispute."
         return {"reply": msg, "response": msg, "emotion": "love", "actions": []}
 
-    # 2. Direct Ticket Token lookup
+    # 2. Direct Ticket Token lookup (strictly tenant- & owner-scoped)
     match = re.search(r'(grv-\d{4}-\d{5})', q)
     if match:
         token_found = match.group(1).upper()
         comp = db.query(Complaint).filter(Complaint.token == token_found).first()
         if comp:
+            if is_bank_staff and comp.company_id != cid:
+                msg = f"Access Denied: Ticket {token_found} does not belong to {user_bank}. Cross-bank ticket lookup is blocked."
+                return {"reply": msg, "response": msg, "emotion": "serious", "actions": []}
+            if not current_user or (current_user.role == "customer" and comp.user_id != current_user.user_id):
+                msg = f"For privacy under DPDP Act 2023, please sign in with the registered account and use the Track Complaint page to view details for {token_found}."
+                return {"reply": msg, "response": msg, "emotion": "thinking", "actions": [{"label": "Open Tracker", "path": f"/track?token={token_found}"}]}
             b_name = comp.company.company_name if comp.company else "Bank"
             dept_name = comp.department.department_name if comp.department else "Desk"
             officer = comp.assigned_officer.full_name if comp.assigned_officer else "AI Co-Pilot (Pending Officer)"
@@ -3635,28 +3807,46 @@ def nova_assistant_chat(payload: NovaChatInput, db: Session = Depends(get_read_d
         msg = "I'm sorry you're facing trouble — I'm right here to help! Tell me briefly what happened (e.g., 'UPI ₹4500 debited not credited', 'ATM cash not dispensed', or 'Card unauthorized charge') and I'll guide you step by step."
         return {"reply": msg, "response": msg, "emotion": "empathetic", "actions": [{"label": "File a Complaint", "path": "/submit"}, {"label": "RBI TAT Rules", "path": "/track"}]}
 
-    # 3. Live Bank Leaderboard / Specific Bank Health Inquiry
+    # 4. Live Bank Leaderboard / Specific Bank Health Inquiry (RBI Super-Admin only for cross-bank)
     if any(k in q for k in ["leaderboard", "best bank", "worst bank", "ranking", "sbi", "hdfc", "icici", "axis", "pnb", "bank of baroda"]):
-        lb = get_bank_leaderboard(db)
-        rows = lb.get("leaderboard", [])
-        if rows:
-            matched_bank = next((r for r in rows if any(tok in r["bank_name"].lower() for tok in q.split() if len(tok) >= 3)), None)
-            if matched_bank:
-                msg = (f"{matched_bank['bank_name']} Live Stats ({lb.get('selected_month')}): "
-                       f"Rank #{matched_bank['rank']} • Health Score {matched_bank['composite_score']}/100 (Grade {matched_bank['grade']}) • "
-                       f"{matched_bank['total_complaints']:,} complaints, {matched_bank['sla_compliance_rate']}% SLA compliance.")
-                return {"reply": msg, "response": msg, "actions": [{"label": "File Against This Bank", "path": "/submit"}]}
-            top3 = ", ".join([f"#{r['rank']} {r['bank_name']} ({r['composite_score']}/100)" for r in rows[:3]])
-            msg = f"Live RBI Bank Performance Leaderboard ({lb.get('selected_month')}): Top 3 — {top3}. Ask about any specific bank (SBI, HDFC, ICICI, Axis, PNB) for details!"
-            return {"reply": msg, "response": msg, "actions": [{"label": "File a Complaint", "path": "/submit"}]}
+        if current_user and current_user.role == "admin":
+            lb = get_bank_leaderboard(db)
+            rows = lb.get("leaderboard", [])
+            if rows:
+                matched_bank = next((r for r in rows if any(tok in r["bank_name"].lower() for tok in q.split() if len(tok) >= 3)), None)
+                if matched_bank:
+                    msg = (f"{matched_bank['bank_name']} Live Stats ({lb.get('selected_month')}): "
+                           f"Rank #{matched_bank['rank']} • Health Score {matched_bank['composite_score']}/100 (Grade {matched_bank['grade']}) • "
+                           f"{matched_bank['total_complaints']:,} complaints, {matched_bank['sla_compliance_rate']}% SLA compliance.")
+                    return {"reply": msg, "response": msg, "actions": [{"label": "Open RBI Console", "path": "/admin"}]}
+                top3 = ", ".join([f"#{r['rank']} {r['bank_name']} ({r['composite_score']}/100)" for r in rows[:3]])
+                msg = f"Live RBI Bank Performance Leaderboard ({lb.get('selected_month')}): Top 3 — {top3}."
+                return {"reply": msg, "response": msg, "actions": [{"label": "Open RBI Console", "path": "/admin"}]}
+        elif is_bank_staff:
+            tot_b = db.query(Complaint).filter(Complaint.company_id == cid).count()
+            res_b = db.query(Complaint).filter(Complaint.company_id == cid, Complaint.status == "resolved").count()
+            msg = f"{user_bank} Internal Summary: {tot_b:,} total grievances tracked for your institution, with {res_b:,} resolved under RBI HITL sign-off."
+            return {"reply": msg, "response": msg, "emotion": "happy", "actions": []}
+        else:
+            msg = "Internal bank performance rankings and cross-bank metrics are restricted to authorized RBI & Bank administrators."
+            return {"reply": msg, "response": msg, "emotion": "thinking", "actions": [{"label": "File a Complaint", "path": "/submit"}]}
 
-    # 4. Platform live metrics & counts
+    # 5. Platform live metrics & counts (strictly tenant-scoped)
     if any(k in q for k in ["total complaint", "how many", "database", "stats", "count", "record", "kitne complaint"]):
-        total = db.query(Complaint).count()
-        resolved = db.query(Complaint).filter(Complaint.status == "resolved").count()
-        pending_hitl = db.query(Complaint).filter(Complaint.status == "resolution_proposed").count()
-        msg = f"Live Ledger: {total:,} total grievances tracked, {resolved:,} resolved with Human-in-the-Loop approval, and {pending_hitl:,} AI-drafted briefs awaiting officer sign-off."
-        return {"reply": msg, "response": msg, "actions": [{"label": "Track a Ticket", "path": "/track"}]}
+        if is_bank_staff:
+            total = db.query(Complaint).filter(Complaint.company_id == cid).count()
+            resolved = db.query(Complaint).filter(Complaint.company_id == cid, Complaint.status == "resolved").count()
+            pending_hitl = db.query(Complaint).filter(Complaint.company_id == cid, Complaint.status == "resolution_proposed").count()
+            msg = f"{user_bank} Live Ledger: {total:,} grievances tracked, {resolved:,} resolved with Human-in-the-Loop approval, and {pending_hitl:,} AI-drafted briefs awaiting officer sign-off."
+            return {"reply": msg, "response": msg, "emotion": "happy", "actions": []}
+        if current_user and current_user.role == "admin":
+            total = db.query(Complaint).count()
+            resolved = db.query(Complaint).filter(Complaint.status == "resolved").count()
+            pending_hitl = db.query(Complaint).filter(Complaint.status == "resolution_proposed").count()
+            msg = f"RBI Global Ledger: {total:,} total grievances tracked, {resolved:,} resolved with Human-in-the-Loop approval, and {pending_hitl:,} AI-drafted briefs awaiting officer sign-off."
+            return {"reply": msg, "response": msg, "emotion": "happy", "actions": []}
+        msg = "Sign in as a Bank Officer, Bank Admin, or RBI Regulator to view live operational counts. Customers can track their own complaints on the Track page."
+        return {"reply": msg, "response": msg, "emotion": "thinking", "actions": [{"label": "Track a Ticket", "path": "/track"}]}
 
     # 5. RBI TAT / Compensation / Ombudsman / Proof / How-to
     if any(k in q for k in ["rbi", "sla", "turnaround", "tat", "compensation", "ombudsman", "delay", "fine", "harjana", "rule"]):

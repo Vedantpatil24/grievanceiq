@@ -18,6 +18,7 @@ export default function AdminDashboard() {
   const { lang, changeLanguage, t, tStatus, tPriority, tDept } = useLanguage();
   const token = getAuthToken();
   const user = getAuthUser();
+  const isBankAdmin = ['BANK_ADMIN', 'OFFICER', 'STAFF'].includes((user?.role || '').toUpperCase());
 
   // Active Tab: 'queue', 'analytics', 'intelligence', 'whatif', 'kb', 'audit'
   const [activeTab, setActiveTab] = useState('queue');
@@ -44,7 +45,7 @@ export default function AdminDashboard() {
   // What-If Simulation States
   const [simInputs, setSimInputs] = useState({
     department_id: '',
-    company_id: '',
+    company_id: isBankAdmin && user?.company_id ? String(user.company_id) : '',
     proposed_workers: 8,
     volume_change_pct: 0
   });
@@ -618,21 +619,23 @@ export default function AdminDashboard() {
           >
             <Activity size={15} /> {t('admin_tab_intelligence')}
           </button>
-          <button 
-            onClick={() => { setActiveTab('leaderboard'); fetchLeaderboard(); }}
-            className="btn"
-            style={{ 
-              background: activeTab === 'leaderboard' ? '#1e40af' : 'transparent',
-              color: activeTab === 'leaderboard' ? '#ffffff' : '#475569',
-              padding: '6px 14px', fontSize: '0.85rem', fontWeight: '700',
-              display: 'inline-flex', alignItems: 'center', gap: '6px',
-              borderRadius: '6px',
-              boxShadow: activeTab === 'leaderboard' ? '0 2px 4px rgba(30, 64, 175, 0.3)' : 'none'
-            }}
-          >
-            <Award size={16} color={activeTab === 'leaderboard' ? '#fbbf24' : '#2563eb'} /> 
-            <span>🏆 {t('admin_tab_leaderboard', 'Bank Leaderboard')}</span>
-          </button>
+          {!isBankAdmin && (
+            <button 
+              onClick={() => { setActiveTab('leaderboard'); fetchLeaderboard(); }}
+              className="btn"
+              style={{ 
+                background: activeTab === 'leaderboard' ? '#1e40af' : 'transparent',
+                color: activeTab === 'leaderboard' ? '#ffffff' : '#475569',
+                padding: '6px 14px', fontSize: '0.85rem', fontWeight: '700',
+                display: 'inline-flex', alignItems: 'center', gap: '6px',
+                borderRadius: '6px',
+                boxShadow: activeTab === 'leaderboard' ? '0 2px 4px rgba(30, 64, 175, 0.3)' : 'none'
+              }}
+            >
+              <Award size={16} color={activeTab === 'leaderboard' ? '#fbbf24' : '#2563eb'} /> 
+              <span>🏆 {t('admin_tab_leaderboard', 'Bank Leaderboard')}</span>
+            </button>
+          )}
           <button 
             onClick={() => handleTabChange('whatif')}
             className="btn"
@@ -1220,13 +1223,15 @@ export default function AdminDashboard() {
                 <label className="form-label">Bank / Financial Institution</label>
                 <select
                   className="form-input"
-                  value={simInputs.company_id}
+                  value={isBankAdmin && user?.company_id ? String(user.company_id) : simInputs.company_id}
+                  disabled={isBankAdmin}
                   onChange={e => {
+                    if (isBankAdmin) return;
                     setSimInputs({ ...simInputs, company_id: e.target.value });
                     setSimResults(null);
                   }}
                 >
-                  <option value="">All Banks (System-wide)</option>
+                  {!isBankAdmin && <option value="">All Banks (System-wide)</option>}
                   {(simContext?.banks || []).map(b => (
                     <option key={b.company_id} value={b.company_id}>
                       {b.name} ({b.pending_complaints} pending)
@@ -1605,23 +1610,17 @@ export default function AdminDashboard() {
               </div>
             </div>
 
-            {/* AI Redressal Volume by Bank */}
+            {/* AI Pre-Triage Volume by Branch / Bank */}
             <div className="card" style={{ padding: '20px' }}>
               <h3 style={{ fontSize: '1rem', fontWeight: '700', color: '#0f172a', marginBottom: '14px' }}>
-                AI Redressals by Banking Institution
+                {isBankAdmin ? 'AI Pre-Triage by Branch / Department' : 'AI Pre-Triage by Banking Institution'}
               </h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {(aiPerfData?.by_bank || [
-                  { bank: 'State Bank of India (SBI)', count: 7 },
-                  { bank: 'HDFC Bank', count: 6 },
-                  { bank: 'ICICI Bank', count: 5 },
-                  { bank: 'Punjab National Bank (PNB)', count: 4 },
-                  { bank: 'Axis Bank', count: 4 }
-                ]).map((b, idx) => (
+                {(aiPerfData?.by_bank || []).map((b, idx) => (
                   <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#f8fafc', padding: '10px 14px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
-                    <span style={{ fontSize: '0.85rem', fontWeight: '600', color: '#1e293b' }}>{b.bank}</span>
+                    <span style={{ fontSize: '0.85rem', fontWeight: '600', color: '#1e293b' }}>{b.branch || b.bank}</span>
                     <span style={{ background: '#dcfce7', color: '#166534', padding: '3px 10px', borderRadius: '12px', fontSize: '0.8rem', fontWeight: '700' }}>
-                      {b.count} resolved
+                      {b.count} pre-triaged
                     </span>
                   </div>
                 ))}
@@ -1629,20 +1628,20 @@ export default function AdminDashboard() {
             </div>
           </div>
 
-          {/* Granular Table of All Resolved Complaints */}
+          {/* Granular Table of All AI-Assisted Complaints */}
           <div className="card" style={{ padding: '20px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <div>
                 <h3 style={{ fontSize: '1.15rem', fontWeight: '800', color: '#0f172a', margin: 0 }}>
-                  Detailed Audit Log of AI-Resolved Tickets ({(aiPerfData?.resolved_tickets || []).length})
+                  Detailed Audit Log of AI-Assisted Cases ({(aiPerfData?.resolved_tickets || []).length})
                 </h3>
                 <p style={{ margin: '4px 0 0 0', fontSize: '0.8rem', color: '#64748b' }}>
-                  Statutory settlement memoranda, verification scores, and execution timestamps for cases resolved by Nova
+                  AI-drafted settlement briefs, verification scores, and RBI Human-in-the-Loop review logs
                 </p>
               </div>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#ecfdf5', color: '#065f46', padding: '6px 12px', borderRadius: '20px', fontSize: '0.75rem', fontWeight: '700', border: '1px solid #a7f3d0' }}>
                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }}></span>
-                Autonomous Clearance Active
+                Human-in-the-Loop Active
               </span>
             </div>
 
@@ -1651,12 +1650,12 @@ export default function AdminDashboard() {
                 <thead>
                   <tr>
                     <th>Ticket Token</th>
-                    <th>Bank & Product Desk</th>
+                    <th>{isBankAdmin ? 'Branch / Department' : 'Bank & Product Desk'}</th>
                     <th>Disputed Amount</th>
                     <th>AI Validity Match</th>
-                    <th>Resolved At</th>
-                    <th>Execution Duration</th>
-                    <th>Statutory Resolution Details</th>
+                    <th>Date</th>
+                    <th>Workflow Mode</th>
+                    <th>AI Co-Pilot Draft Brief</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1664,7 +1663,7 @@ export default function AdminDashboard() {
                     <tr key={t.complaint_id}>
                       <td><strong style={{ color: '#1e40af' }}>{t.token}</strong></td>
                       <td>
-                        <div style={{ fontWeight: '600', color: '#0f172a' }}>{t.bank_name}</div>
+                        <div style={{ fontWeight: '600', color: '#0f172a' }}>{isBankAdmin ? t.department : t.bank_name}</div>
                         <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{t.service_type}</div>
                       </td>
                       <td style={{ fontWeight: '700', color: '#0f172a' }}>
@@ -1680,7 +1679,7 @@ export default function AdminDashboard() {
                       </td>
                       <td>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#f0fdf4', color: '#166534', padding: '2px 8px', borderRadius: '12px', fontSize: '0.75rem', fontWeight: '700', border: '1px solid #bbf7d0' }}>
-                          ⚡ &lt; 30 sec
+                          🛡️ {t.execution_duration_label || 'HITL Assisted'}
                         </span>
                       </td>
                       <td style={{ fontSize: '0.82rem', color: '#334155', maxWidth: '300px' }}>
@@ -1696,8 +1695,8 @@ export default function AdminDashboard() {
       )}
 
 
-      {/* TAB 8: BANK PERFORMANCE LEADERBOARD */}
-      {activeTab === 'leaderboard' && (
+      {/* TAB 8: BANK PERFORMANCE LEADERBOARD (RBI Super-Admin Only) */}
+      {activeTab === 'leaderboard' && !isBankAdmin && (
         <div className="tab-pane-fade">
           {/* TOP CONTROLS & HEADER */}
           <div className="card" style={{ padding: '20px', marginBottom: '24px', background: 'linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%)', border: '1px solid #bfdbfe' }}>
@@ -2133,15 +2132,15 @@ export default function AdminDashboard() {
                       <span style={{ fontSize: '1.2rem' }}>🤖</span>
                       <div>
                         <div style={{ fontWeight: '800', color: '#166534', fontSize: '0.92rem' }}>
-                          Nova-AI Autonomous Decision & Reasoning Audit
+                          AI Co-Pilot Pre-Triage &amp; Reasoning Audit (HITL)
                         </div>
                         <div style={{ fontSize: '0.75rem', color: '#15803d' }}>
-                          Transparent 5-stage decision-making pipeline verified under RBI Ombudsman Directives
+                          Transparent 5-stage decision-support pipeline verified under RBI Ombudsman Directives
                         </div>
                       </div>
                     </div>
                     <span style={{ background: '#dcfce7', color: '#166534', border: '1px solid #86efac', padding: '3px 10px', borderRadius: '12px', fontSize: '0.74rem', fontWeight: '800' }}>
-                      {selectedComplaint.resolution_mode === 'BOT' ? 'AUTONOMOUSLY SETTLED' : 'TIER-1 PROPOSED GUIDANCE'}
+                      {selectedComplaint.resolution_mode === 'BOT' ? 'AI PRE-TRIAGED (HITL)' : 'TIER-1 PROPOSED GUIDANCE'}
                     </span>
                   </div>
                 </div>

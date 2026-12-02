@@ -75,9 +75,13 @@ export default function NovaAssistant() {
     setEmotion('thinking');
 
     try {
+      const authToken = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('grievanceiq_token')) || (typeof localStorage !== 'undefined' && localStorage.getItem('grievanceiq_token'));
+      const headers = { 'Content-Type': 'application/json' };
+      if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
       const res = await fetch('/api/ai/assistant-chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({
           query,
           history: newMsgs.slice(-6),
