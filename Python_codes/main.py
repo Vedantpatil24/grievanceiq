@@ -124,9 +124,11 @@ async def stream_disputes():
 # Upload directory setup
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "..", "uploads")
+SAMPLE_UPLOAD_DIR = os.path.join(BASE_DIR, "uploads", "samples")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(SAMPLE_UPLOAD_DIR, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
-app.mount("/uploads/samples", StaticFiles(directory=os.path.join(BASE_DIR, "uploads", "samples")), name="sample_uploads")
+app.mount("/uploads/samples", StaticFiles(directory=SAMPLE_UPLOAD_DIR), name="sample_uploads")
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
