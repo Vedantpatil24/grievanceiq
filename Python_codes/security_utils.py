@@ -6,6 +6,7 @@ Distributed Redis/In-Memory Rate Limiting, and XAI Helpers.
 import os
 import re
 import time
+import uuid
 import base64
 import hashlib
 from collections import defaultdict
@@ -146,3 +147,38 @@ def extract_xai_keywords(text: str, category: str):
         freq[c] = freq.get(c, 0) + 1
     sorted_items = sorted(freq.items(), key=lambda x: x[1], reverse=True)[:6]
     return [{"word": k, "weight": round(min(0.95, 0.45 + (v * 0.15)), 2)} for k, v in sorted_items]
+
+
+# ── 5. Secure Upload Validator (Extension + Magic Bytes + 10MB Cap + UUID) ────
+
+ALLOWED_UPLOAD_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp"}
+MAGIC_SIGNATURES = {
+    ".pdf": (b"%PDF-",),
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".gif": (b"GIF87a", b"GIF89a"),
+    ".bmp": (b"BM",),
+}
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def validate_and_save_upload(upload_file, upload_dir: str, prefix: str = ""):
+    """Validates extension, magic-byte header, and 10MB cap before saving with UUID filename."""
+    ext = os.path.splitext(upload_file.filename or "")[1].lower()
+    if ext not in ALLOWED_UPLOAD_EXT:
+        raise HTTPException(status_code=400, detail=f"File type '{ext}' not permitted. Only PDF and images allowed.")
+
+    upload_file.file.seek(0)
+    data = upload_file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 10 MB security limit.")
+    if not any(data.startswith(sig) for sig in MAGIC_SIGNATURES.get(ext, ())):
+        raise HTTPException(status_code=400, detail=f"File content does not match '{ext}' magic-byte signature.")
+
+    os.makedirs(upload_dir, exist_ok=True)
+    filename = f"{prefix}{uuid.uuid4().hex}{ext}"
+    saved_path = os.path.join(upload_dir, filename)
+    with open(saved_path, "wb") as buf:
+        buf.write(data)
+    return filename, saved_path

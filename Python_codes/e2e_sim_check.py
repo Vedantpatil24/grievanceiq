@@ -44,6 +44,14 @@ assert "Nova-AI Sentinel" not in str(trk.json()), f"Old name leaked: {trk.json()
 hist = client.get("/api/customer/complaints", headers=cust_hdr)
 assert hist.status_code == 200, hist.text
 
+# Verify HttpOnly cookie auth works without Authorization header + fake magic-byte upload is rejected
+assert client.get("/api/auth/me").status_code == 200, "HttpOnly session cookie auth failed!"
+bad_up = client.post("/api/complaints/submit", data={
+    "company_id": sbi.company_id, "service_type": "UPI / IMPS / Digital Fund Transfer",
+    "transaction_date": "2026-11-28", "description": "Testing magic bytes validation for security",
+}, files={"proof_file": ("fake.png", b"not-a-real-png-executable", "image/png")})
+assert bad_up.status_code == 400 and "magic-byte" in bad_up.text, f"Magic-byte check missed: {bad_up.text}"
+
 pdf = client.get(f"/api/complaints/{tkn}/statutory-receipt")
 assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf"
 

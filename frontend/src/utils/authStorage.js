@@ -48,4 +48,5 @@ export const clearAuth = () => {
   sessionStorage.removeItem(USER_KEY);
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
 };

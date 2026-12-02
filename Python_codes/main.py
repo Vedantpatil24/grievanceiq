@@ -23,7 +23,8 @@ from pydantic import BaseModel
 from collections import defaultdict
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc
-from jose import JWTError, jwt
+import jwt
+JWTError = jwt.InvalidTokenError
 import bcrypt
 import pyotp
 import hashlib
@@ -33,7 +34,8 @@ import json
 
 from security_utils import (
     _scrub_pii, mask_pii_data, encrypt_mfa_secret, decrypt_mfa_secret,
-    _rate_check, detect_distress_and_urgency, extract_xai_keywords
+    _rate_check, detect_distress_and_urgency, extract_xai_keywords,
+    validate_and_save_upload
 )
 
 # Internal Modules
@@ -126,7 +128,7 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 app.mount("/uploads/samples", StaticFiles(directory=os.path.join(BASE_DIR, "uploads", "samples")), name="sample_uploads")
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
 # Ensure tables & baseline banks/departments/admins exist on fresh clone
 init_db()
@@ -192,7 +194,21 @@ def _user_dict(user: User) -> dict:
         "mfa_enabled": bool(user.mfa_enabled)
     }
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
+def _set_auth_cookie(response: Response, token: str):
+    response.set_cookie(
+        key="grievanceiq_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=(ENVIRONMENT == "production"),
+        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        path="/",
+    )
+
+def get_current_user(request: Request, token: Optional[str] = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
+    token = token or request.cookies.get("grievanceiq_session")
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         if payload.get("scope") == "mfa_pending":
@@ -213,7 +229,7 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
 # =============================================================
 
 @app.post("/api/auth/login")
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(response: Response, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     login_ident = form_data.username.strip()
     user = db.query(User).filter(
         (User.username == login_ident) | (User.email == login_ident)
@@ -237,6 +253,7 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
         return mfa_resp
 
     token = create_access_token(data={"sub": user.username, "role": user.role, "user_id": user.user_id, "company_id": user.company_id})
+    _set_auth_cookie(response, token)
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -248,7 +265,7 @@ class MFAVerifyIn(BaseModel):
     totp_code: str
 
 @app.post("/api/auth/mfa/verify")
-def verify_mfa_code(payload: MFAVerifyIn, db: Session = Depends(get_db)):
+def verify_mfa_code(response: Response, payload: MFAVerifyIn, db: Session = Depends(get_db)):
     try:
         data = jwt.decode(payload.pre_auth_token, SECRET_KEY, algorithms=[ALGORITHM])
         if data.get("scope") != "mfa_pending":
@@ -277,11 +294,17 @@ def verify_mfa_code(payload: MFAVerifyIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="Invalid authentication code or OTP expired.")
 
     token = create_access_token(data={"sub": user.username, "role": user.role, "user_id": user.user_id, "company_id": user.company_id})
+    _set_auth_cookie(response, token)
     return {
         "access_token": token,
         "token_type": "bearer",
         "user": _user_dict(user)
     }
+
+@app.post("/api/auth/logout")
+def logout(response: Response):
+    response.delete_cookie("grievanceiq_session", path="/")
+    return {"status": "logged_out"}
 
 class RegisterCustomerIn(BaseModel):
     email: str
@@ -290,7 +313,7 @@ class RegisterCustomerIn(BaseModel):
     role: Optional[str] = "customer"
 
 @app.post("/api/auth/register")
-def register_customer(payload: RegisterCustomerIn, db: Session = Depends(get_db)):
+def register_customer(response: Response, payload: RegisterCustomerIn, db: Session = Depends(get_db)):
     clean_email = payload.email.strip().lower()
     existing = db.query(User).filter((User.email == clean_email) | (User.username == clean_email)).first()
     if existing:
@@ -314,6 +337,7 @@ def register_customer(payload: RegisterCustomerIn, db: Session = Depends(get_db)
     db.refresh(new_user)
 
     token = create_access_token(data={"sub": new_user.username, "role": new_user.role, "user_id": new_user.user_id})
+    _set_auth_cookie(response, token)
     return {
         "message": "Customer registered successfully",
         "access_token": token,
@@ -639,17 +663,10 @@ async def submit_complaint(
     # Rate limiting (GAP-7): 10 submissions/minute
     client_ip = request.client.host if request.client else "127.0.0.1"
     _rate_check(f"submit:{client_ip}", 10, 60)
-    # 1. Save proof file if uploaded
+    # 1. Save proof file if uploaded (extension + magic-byte + 10MB + UUID)
     saved_file_path = None
     if proof_file and proof_file.filename:
-        _ext = os.path.splitext(proof_file.filename)[1].lower()
-        _allowed_ext = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp"}
-        if _ext not in _allowed_ext:
-            raise HTTPException(status_code=400, detail=f"File type '{_ext}' not permitted. Only PDF and images allowed.")
-        filename = f"{uuid.uuid4().hex}{_ext}"
-        saved_file_path = os.path.join(UPLOAD_DIR, filename)
-        with open(saved_file_path, "wb") as buffer:
-            shutil.copyfileobj(proof_file.file, buffer)
+        filename, saved_file_path = validate_and_save_upload(proof_file, UPLOAD_DIR)
 
     # 1.5 PII Masking under DPDP Act 2023 (preserve 12-digit UTRs in reference_id)
     description = _scrub_pii(description)
@@ -780,7 +797,9 @@ async def submit_complaint(
                        "extracted_text_length": 0}
 
     if saved_file_path:
-        evidence_result = check_evidence_for_submission(
+        # Offload CPU-heavy EasyOCR parsing to worker threadpool so event loop never blocks
+        evidence_result = await asyncio.to_thread(
+            check_evidence_for_submission,
             file_path=saved_file_path,
             service_type=service_type,
             submitted_bank=bank_name,
@@ -2363,14 +2382,7 @@ async def submit_worker_resolution(
     # Save resolution proof if provided
     proof_path = None
     if resolution_proof and resolution_proof.filename:
-        _ext2 = os.path.splitext(resolution_proof.filename)[1].lower()
-        _allowed_ext = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp"}
-        if _ext2 not in _allowed_ext:
-            raise HTTPException(status_code=400, detail=f"File type '{_ext2}' not permitted.")
-        filename = f"res_{uuid.uuid4().hex}{_ext2}"
-        proof_path = os.path.join(UPLOAD_DIR, filename)
-        with open(proof_path, "wb") as buffer:
-            shutil.copyfileobj(resolution_proof.file, buffer)
+        filename, proof_path = validate_and_save_upload(resolution_proof, UPLOAD_DIR, prefix="res_")
 
     now = datetime.utcnow()
     # Create formal Resolution record
@@ -2688,14 +2700,7 @@ async def resubmit_evidence(
         raise HTTPException(status_code=400, detail="No file provided")
 
     # Save new file
-    _ext3 = os.path.splitext(proof_file.filename)[1].lower()
-    _allowed_ext = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp"}
-    if _ext3 not in _allowed_ext:
-        raise HTTPException(status_code=400, detail=f"File type '{_ext3}' not permitted.")
-    filename = f"reupload_{uuid.uuid4().hex}{_ext3}"
-    saved_file_path = os.path.join(UPLOAD_DIR, filename)
-    with open(saved_file_path, "wb") as buffer:
-        shutil.copyfileobj(proof_file.file, buffer)
+    filename, saved_file_path = validate_and_save_upload(proof_file, UPLOAD_DIR, prefix="reupload_")
 
     # Re-verify with evidence_verifier
     result = verify_evidence_doc(
@@ -3348,14 +3353,7 @@ async def validate_document(
         return {"valid": False, "verdict": "NO_EVIDENCE", "warnings": [], "message": "No file provided."}
 
     # Save temp file
-    _ext4 = os.path.splitext(proof_file.filename)[1].lower()
-    _allowed_ext = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp"}
-    if _ext4 not in _allowed_ext:
-        raise HTTPException(status_code=400, detail=f"File type '{_ext4}' not permitted.")
-    temp_filename = f"tmp_{uuid.uuid4().hex}{_ext4}"
-    temp_path = os.path.join(UPLOAD_DIR, temp_filename)
-    with open(temp_path, "wb") as buffer:
-        shutil.copyfileobj(proof_file.file, buffer)
+    temp_filename, temp_path = validate_and_save_upload(proof_file, UPLOAD_DIR, prefix="tmp_")
 
     try:
         # Use the strict evidence_verifier instead of the old heuristic approach
