@@ -35,6 +35,7 @@ assert sub.status_code == 200, f"Submit failed: {sub.text}"
 tkn = sub.json()["token"]
 comp = db.query(Complaint).filter(Complaint.token == tkn).first()
 assert "234567891234" not in comp.description and "ABCDE1234F" not in comp.description, "PII leak in DB!"
+assert comp.reference_id == "882910481920", f"12-digit UTR corrupted in reference_id: {comp.reference_id}"
 
 trk = client.get(f"/api/complaints/{tkn}/track")
 assert trk.status_code == 200, trk.text

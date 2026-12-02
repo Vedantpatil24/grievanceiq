@@ -236,9 +236,19 @@ def get_bank_leaderboard(db: Session, selected_month: str = None) -> dict:
     except ImportError:
         from Python_codes.create_db import Complaint, Company
 
+    dialect = db.bind.dialect.name if db.bind else "sqlite"
+    if dialect == "postgresql":
+        ym_expr = "TO_CHAR(created_at, 'YYYY-MM')"
+        cmp_ym_expr = "TO_CHAR(cmp.created_at, 'YYYY-MM')"
+        tat_expr = "(EXTRACT(EPOCH FROM cmp.resolved_at) - EXTRACT(EPOCH FROM cmp.created_at)) / 86400.0"
+    else:
+        ym_expr = "substr(created_at, 1, 7)"
+        cmp_ym_expr = "substr(cmp.created_at, 1, 7)"
+        tat_expr = "(strftime('%s', cmp.resolved_at) - strftime('%s', cmp.created_at)) / 86400.0"
+
     # Determine available months from complaints
     months_query = db.execute(text(
-        "SELECT DISTINCT substr(created_at, 1, 7) as ym FROM complaints WHERE created_at IS NOT NULL ORDER BY ym DESC"
+        f"SELECT DISTINCT {ym_expr} as ym FROM complaints WHERE created_at IS NOT NULL ORDER BY ym DESC"
     )).fetchall()
     available_months = [m[0] for m in months_query if m[0] and len(m[0]) == 7]
 
@@ -248,7 +258,7 @@ def get_bank_leaderboard(db: Session, selected_month: str = None) -> dict:
     if not selected_month or selected_month not in available_months:
         selected_month = available_months[0]
 
-    sql = text("""
+    sql = text(f"""
         SELECT 
             c.company_id,
             c.company_name,
@@ -256,10 +266,10 @@ def get_bank_leaderboard(db: Session, selected_month: str = None) -> dict:
             sum(case when cmp.status in ('resolved', 'closed', 'RESOLVED', 'CLOSED') then 1 else 0 end) as total_resolved,
             sum(case when cmp.sla_breached = 1 then 1 else 0 end) as total_breached,
             sum(case when cmp.status = 'reopened' or cmp.reopen_count > 0 then 1 else 0 end) as total_reopened,
-            avg(case when cmp.resolved_at is not null then (strftime('%s', cmp.resolved_at) - strftime('%s', cmp.created_at)) / 86400.0 else null end) as avg_tat
+            avg(case when cmp.resolved_at is not null then {tat_expr} else null end) as avg_tat
         FROM complaints cmp
         JOIN companies c ON cmp.company_id = c.company_id
-        WHERE substr(cmp.created_at, 1, 7) = :month
+        WHERE {cmp_ym_expr} = :month
         GROUP BY c.company_id, c.company_name
         HAVING count(cmp.complaint_id) > 0
     """)

@@ -29,84 +29,12 @@ import pyotp
 import hashlib
 import secrets
 import uuid
-import re as _re
 import json
-import base64
-from cryptography.fernet import Fernet
 
-# Server-side PII scrubber (GAP-3: DPDP Act 2023 compliance)
-def _scrub_pii(text: str) -> str:
-    if not text:
-        return text
-    text = _re.sub(r'\b[2-9]\d{11}\b', '[AADHAAR-REDACTED]', text)
-    text = _re.sub(r'\b[3-6]\d{15}\b', '[CARD-REDACTED]', text)
-    text = _re.sub(r'\b[A-Z]{5}[0-9]{4}[A-Z]\b', '[PAN-REDACTED]', text)
-    return text
-
-# Encrypt TOTP secrets at rest (GAP-6)
-_DEFAULT_FERNET_KEY = base64.urlsafe_b64encode(hashlib.sha256(b"grievanceiq_totp_fernet_secret_salt_2026").digest())
-_FERNET_KEY = os.environ.get("FERNET_KEY", _DEFAULT_FERNET_KEY.decode()).encode()
-try:
-    _fernet = Fernet(_FERNET_KEY)
-except Exception:
-    _fernet = Fernet(_DEFAULT_FERNET_KEY)
-
-def encrypt_mfa_secret(s: str) -> str:
-    if not s or not _fernet:
-        return s
-    if s.startswith("gAAAAA"):
-        return s
-    return _fernet.encrypt(s.encode()).decode()
-
-def decrypt_mfa_secret(s: str) -> str:
-    if not s or not _fernet:
-        return s
-    try:
-        return _fernet.decrypt(s.encode()).decode()
-    except Exception:
-        return s
-
-# Redis Adapter with In-Memory Fallback for Distributed Deployments
-REDIS_URL = os.environ.get("REDIS_URL", "").strip()
-_redis_client = None
-if REDIS_URL:
-    try:
-        import redis
-        _redis_client = redis.from_url(REDIS_URL, decode_responses=True)
-        _redis_client.ping()
-    except Exception:
-        _redis_client = None
-
-# Sliding window rate limiting (GAP-7 & Enterprise Multi-Worker)
-_rate_store = defaultdict(list)
-
-def _rate_check(key: str, max_calls: int, window_seconds: int):
-    now = time.time()
-    if _redis_client:
-        try:
-            rkey = f"rate:{key}"
-            pipe = _redis_client.pipeline()
-            pipe.zremrangebyscore(rkey, 0, now - window_seconds)
-            pipe.zcard(rkey)
-            pipe.zadd(rkey, {str(now): now})
-            pipe.expire(rkey, window_seconds)
-            _, count, _, _ = pipe.execute()
-            if count >= max_calls:
-                raise HTTPException(status_code=429, detail=f"Rate limit exceeded. Max {max_calls} requests per {window_seconds}s.")
-            return
-        except HTTPException:
-            raise
-        except Exception:
-            pass  # Fall back to in-memory store if Redis transiently fails
-
-    calls = [t for t in _rate_store[key] if now - t < window_seconds]
-    if len(calls) >= max_calls:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Rate limit exceeded. Max {max_calls} requests per {window_seconds}s."
-        )
-    calls.append(now)
-    _rate_store[key] = calls
+from security_utils import (
+    _scrub_pii, mask_pii_data, encrypt_mfa_secret, decrypt_mfa_secret,
+    _rate_check, detect_distress_and_urgency, extract_xai_keywords
+)
 
 # Internal Modules
 from create_db import (
@@ -200,7 +128,7 @@ app.mount("/uploads/samples", StaticFiles(directory=os.path.join(BASE_DIR, "uplo
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
-# Ensure tables exist on fresh clone/deployment before serving requests
+# Ensure tables & baseline banks/departments/admins exist on fresh clone
 init_db()
 with SessionLocal() as _boot_db:
     if _boot_db.query(Company).count() == 0:
@@ -208,6 +136,21 @@ with SessionLocal() as _boot_db:
             _boot_db.add(Company(company_name=_cname))
         for _dname in ["Card Disputes Team", "Loan Servicing Team", "Retail Banking Team", "Collections Compliance Team", "Credit Bureau Liaison Team"]:
             _boot_db.add(Department(department_name=_dname))
+        _boot_db.commit()
+    if _boot_db.query(User).count() == 0:
+        _sbi = _boot_db.query(Company).filter(Company.company_name.ilike("%State Bank%")).first()
+        _hdfc = _boot_db.query(Company).filter(Company.company_name.ilike("%HDFC%")).first()
+        _dept = _boot_db.query(Department).first()
+        _seed_users = [
+            ("rbi_admin", "rbi.ombudsman@rbi.org.in", "Admin@rbi2026", "RBI Principal Ombudsman", "admin", None, None, True),
+            ("admin_sbi", "nodal.officer@sbi.co.in", "Admin@sbi2026", "SBI Grievance Redressal Head", "bank_admin", _sbi.company_id if _sbi else None, None, True),
+            ("admin_hdfc", "nodal.officer@hdfcbank.com", "Admin@hdfc2026", "HDFC Grievance Redressal Head", "bank_admin", _hdfc.company_id if _hdfc else None, None, True),
+            ("officer_sbi", "officer.sbi@sbi.co.in", "Officer@sbi2026", "SBI Nodal Officer", "officer", _sbi.company_id if _sbi else None, _dept.department_id if _dept else None, False),
+        ]
+        for _un, _em, _pw, _fn, _rl, _cid, _did, _mfa in _seed_users:
+            _hpw = bcrypt.hashpw(_pw.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+            _sec = encrypt_mfa_secret(pyotp.random_base32()) if _mfa else None
+            _boot_db.add(User(username=_un, email=_em, hashed_password=_hpw, full_name=_fn, role=_rl, company_id=_cid, department_id=_did, mfa_enabled=_mfa, mfa_secret=_sec, is_active=True))
         _boot_db.commit()
 
 # DB Dependencies (Primary for writes/transactional reads; Read Replica for heavy analytics)
@@ -417,68 +360,6 @@ def get_departments(db: Session = Depends(get_db)):
 # STATUTORY COMPLIANCE, PII MASKING & XAI UTILITIES (DPDP / RBI)
 # =============================================================
 import re
-
-def mask_pii_data(text: str):
-    """
-    Masks 16-digit card numbers, 12-digit Aadhaar, and PAN under DPDP Act 2023.
-    Card pattern runs first so that 16-digit numbers are not partially masked by 12-digit pattern.
-    """
-    if not text:
-        return text, False
-    masked = text
-    found = False
-
-    # 1. 16-digit Card numbers FIRST
-    card_pat = r'\b(?:\d{4}[\s-]?){3}(\d{4})\b'
-    if re.search(card_pat, masked):
-        found = True
-        masked = re.sub(card_pat, r'****-****-****-\1', masked)
-
-    # 2. 12-digit Aadhaar pattern
-    aadhaar_pat = r'\b\d{4}[\s-]\d{4}[\s-]\d{4}\b|\b\d{12}\b'
-    if re.search(aadhaar_pat, masked):
-        found = True
-        masked = re.sub(aadhaar_pat, lambda m: f"XXXX-XXXX-{m.group(0)[-4:]}", masked)
-
-    # 3. 10-character PAN format (e.g. ABCDE1234F or abcde1234f under DPDP Act)
-    pan_pat = r'(?i)\b[A-Z]{5}(\d{4})[A-Z]\b'
-    if re.search(pan_pat, masked):
-        found = True
-        masked = re.sub(pan_pat, lambda m: f"XXXXX{m.group(1)}X", masked)
-
-    return masked, found
-
-def detect_distress_and_urgency(text: str, service_type: str = ""):
-    """
-    Detects high distress / urgency keywords to automatically elevate triage priority.
-    """
-    combined = f"{service_type} {text}".lower()
-    urgent_keywords = [
-        "fraud", "scam", "unauthorized", "stolen", "cheated", "hacked", "loot",
-        "blackmail", "theft", "swindled", "cybercrime", "phishing", "cloned",
-        "धोखा", "चोरी", "अवैध", "तातडी", "फसवणूक", "ब्लॉक", "urgent", "emergency"
-    ]
-    detected = [kw for kw in urgent_keywords if kw in combined]
-    return len(detected) > 0, detected
-
-def extract_xai_keywords(text: str, category: str):
-    """
-    Extracts key discriminative tokens and attribution weights for Explainable AI (XAI).
-    Filters out stop words and redacted tokens so only genuine banking keywords appear.
-    """
-    if not text:
-        return []
-    words = re.findall(r'\b[a-zA-Z]{4,}\b', text.lower())
-    stop_words = {"this", "that", "with", "from", "have", "been", "were", "what", "bank", "your", "account", "please", "help", "xxxx", "card"}
-    candidates = [w for w in words if w not in stop_words and not w.startswith('xxxx')]
-    
-    # Compute simple frequency-based relevance
-    freq = {}
-    for c in candidates:
-        freq[c] = freq.get(c, 0) + 1
-    
-    sorted_items = sorted(freq.items(), key=lambda x: x[1], reverse=True)[:6]
-    return [{"word": k, "weight": round(min(0.95, 0.45 + (v * 0.15)), 2)} for k, v in sorted_items]
 
 def build_statutory_pdf_receipt(complaint, bank_name="Bank of Baroda"):
     import io
@@ -770,12 +651,12 @@ async def submit_complaint(
         with open(saved_file_path, "wb") as buffer:
             shutil.copyfileobj(proof_file.file, buffer)
 
-    # 1.5 PII Masking under DPDP Act 2023
+    # 1.5 PII Masking under DPDP Act 2023 (preserve 12-digit UTRs in reference_id)
     description = _scrub_pii(description)
     description, pii_was_masked = mask_pii_data(description)
     if reference_id:
-        reference_id = _scrub_pii(reference_id)
-        reference_id, _ = mask_pii_data(reference_id)
+        reference_id = _scrub_pii(reference_id, scrub_aadhaar=False)
+        reference_id, _ = mask_pii_data(reference_id, mask_aadhaar=False)
 
     # 1.6 Sentiment & Urgency Radar (NLP Anomaly Detection)
     has_urgency, urgency_tokens = detect_distress_and_urgency(description, service_type)
