@@ -3588,7 +3588,24 @@ def nova_assistant_chat(payload: NovaChatInput, db: Session = Depends(get_read_d
     raw_q = payload.query.strip()
     q = raw_q.lower()
 
-    # 1. Direct Ticket Token lookup
+    # 1. Conversational Greetings, Small Talk, Problem Opening & Gratitude
+    if re.search(r'\b(hi|hii+|hello|helo|hey|namaste|good morning|good afternoon|good evening)\b', q) and len(q.split()) <= 5:
+        msg = "Namaste! 👋 Great to see you here. Tell me how I can help — you can describe a banking issue, check a ticket like GRV-2026-00001, or ask for live bank rankings!"
+        return {"reply": msg, "response": msg, "emotion": "excited", "actions": [{"label": "File a Complaint", "path": "/submit"}, {"label": "Track Ticket", "path": "/track"}]}
+
+    if any(k in q for k in ["how are you", "how r u", "kaise ho", "kya haal", "whats up", "what's up", "kasa ahes"]):
+        msg = "I'm doing great and running at 100%! 😊 How can I help with your banking grievance today? You can tell me what happened (e.g., UPI failed, ATM cash issue) or share a ticket ID."
+        return {"reply": msg, "response": msg, "emotion": "happy", "actions": [{"label": "File a Complaint", "path": "/submit"}, {"label": "Track Ticket", "path": "/track"}]}
+
+    if any(k in q for k in ["who are you", "what can you do", "your name", "kaun ho", "introduce"]):
+        msg = "I'm Nova, your GrievanceIQ AI Co-Pilot! I can pre-triage your banking complaint (in English or Hinglish), track ticket status, show live RBI bank scores, and explain ₹100/day delay compensation rules."
+        return {"reply": msg, "response": msg, "emotion": "wink", "actions": [{"label": "File a Complaint", "path": "/submit"}]}
+
+    if any(k in q for k in ["thank", "shukriya", "dhanyawad", "awesome", "nice", "great", "bye"]) and len(q.split()) <= 6:
+        msg = "You're very welcome! 😊 Reach out anytime if you want to file, track, or check RBI guidelines for any banking dispute."
+        return {"reply": msg, "response": msg, "emotion": "love", "actions": []}
+
+    # 2. Direct Ticket Token lookup
     match = re.search(r'(grv-\d{4}-\d{5})', q)
     if match:
         token_found = match.group(1).upper()
@@ -3598,11 +3615,11 @@ def nova_assistant_chat(payload: NovaChatInput, db: Session = Depends(get_read_d
             dept_name = comp.department.department_name if comp.department else "Desk"
             officer = comp.assigned_officer.full_name if comp.assigned_officer else "AI Co-Pilot (Pending Officer)"
             msg = f"Ticket {comp.token} ({b_name} • {dept_name}): Status is '{comp.status.replace('_', ' ').title()}', Priority: {comp.priority}, Handler: {officer}, Amount: ₹{comp.amount or 0:,.2f}."
-            return {"reply": msg, "response": msg, "actions": [{"label": f"Track {comp.token}", "path": f"/track?token={comp.token}"}]}
+            return {"reply": msg, "response": msg, "emotion": "curious", "actions": [{"label": f"Track {comp.token}", "path": f"/track?token={comp.token}"}]}
         msg = f"Ticket '{token_found}' was not found in the ledger. Double-check the format (e.g. GRV-2026-00001)."
-        return {"reply": msg, "response": msg, "actions": [{"label": "Open Tracker", "path": "/track"}]}
+        return {"reply": msg, "response": msg, "emotion": "thinking", "actions": [{"label": "Open Tracker", "path": "/track"}]}
 
-    # 2. Real-Time Complaint Narrative Triage (User describes an actual problem in chat!)
+    # 3. Real-Time Complaint Narrative Triage (User describes an actual problem in chat!)
     if len(raw_q.split()) >= 5 and any(k in q for k in ["rs", "inr", "₹", "kat", "debited", "failed", "fraud", "stolen", "charge", "loan", "noc", "cibil", "freeze", "utr", "upi", "atm", "card"]):
         from indian_nlp_extractor import extract_indian_bfsi_entities
         entities = extract_indian_bfsi_entities(raw_q)
@@ -3612,7 +3629,11 @@ def nova_assistant_chat(payload: NovaChatInput, db: Session = Depends(get_read_d
         msg = (f"AI Pre-Triage Analysis: Category '{ml_res['predicted_category']}' → Routed to {ml_res['department_name']} "
                f"(Priority: {ml_res['priority']}{amt_txt}{utr_txt}). "
                f"Ready to file this? Click below to submit with DPDP Aadhaar/PAN masking & OCR verification.")
-        return {"reply": msg, "response": msg, "actions": [{"label": "Submit This Grievance", "path": "/submit"}]}
+        return {"reply": msg, "response": msg, "emotion": "empathetic" if ml_res["priority"] == "High" else "happy", "actions": [{"label": "Submit This Grievance", "path": "/submit"}]}
+
+    if any(k in q for k in ["i have a problem", "have a problem", "need help", "help me", "problem", "issue", "madad", "dikkat", "pareshan", "samasya"]) and len(q.split()) <= 8:
+        msg = "I'm sorry you're facing trouble — I'm right here to help! Tell me briefly what happened (e.g., 'UPI ₹4500 debited not credited', 'ATM cash not dispensed', or 'Card unauthorized charge') and I'll guide you step by step."
+        return {"reply": msg, "response": msg, "emotion": "empathetic", "actions": [{"label": "File a Complaint", "path": "/submit"}, {"label": "RBI TAT Rules", "path": "/track"}]}
 
     # 3. Live Bank Leaderboard / Specific Bank Health Inquiry
     if any(k in q for k in ["leaderboard", "best bank", "worst bank", "ranking", "sbi", "hdfc", "icici", "axis", "pnb", "bank of baroda"]):
